@@ -1,0 +1,13 @@
+**
+!README.md
+!pyproject.toml
+!src/
+!src/**
+!tests/
+!tests/**
+!examples/
+!examples/orbitrap.json
+!docker/
+!docker/constraints.txt
+**/__pycache__/
+**/*.pyc

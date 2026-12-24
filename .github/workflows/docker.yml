@@ -1,0 +1,87 @@
+name: CPU images
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cpu-images-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  IMAGE: ghcr.io/${{ github.repository }}
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+    env:
+      ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Build native CPU runtime
+        run: |
+          docker build --pull --platform "linux/$ARCH" --build-arg REVISION="$GITHUB_SHA" \
+            -t "$IMAGE:$GITHUB_SHA-$ARCH" .
+      - name: Run tests without network access
+        run: |
+          image="$IMAGE:$GITHUB_SHA-$ARCH"
+          test "$(docker image inspect --format '{{.Architecture}}' "$image")" = "$ARCH"
+          docker run --rm --network none --entrypoint python "$image" \
+            -m pytest -q -p no:cacheprovider -m 'not models' /opt/tests
+          docker run --rm --network none "$image" models verify deeplc im2deep
+          docker run --rm --network none --entrypoint python "$image" \
+            -c 'import torch, tensorflow, ms2pip, peptdeep, im2deep, deeplc; assert torch.version.cuda is None'
+      - name: Publish tested platform image
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker push "$IMAGE:$GITHUB_SHA-$ARCH"
+      - name: Save image for deployment without registry credentials
+        if: vars.EXPORT_DOCKER_ARTIFACTS == 'true' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        run: |
+          docker save "$IMAGE:$GITHUB_SHA-$ARCH" | zstd -T2 -2 -o "$ARCH.tar.zst"
+          sha256sum "$ARCH.tar.zst" > "$ARCH.tar.zst.sha256"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: vars.EXPORT_DOCKER_ARTIFACTS == 'true' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        with:
+          name: docker-${{ matrix.arch }}
+          path: ${{ matrix.arch }}.tar.zst*
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+  manifest:
+    needs: build
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Publish multi-platform image
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker buildx imagetools create -t "$IMAGE:$GITHUB_SHA" -t "$IMAGE:latest" \
+            "$IMAGE:$GITHUB_SHA-amd64" "$IMAGE:$GITHUB_SHA-arm64"
+          docker buildx imagetools inspect "$IMAGE:$GITHUB_SHA"
