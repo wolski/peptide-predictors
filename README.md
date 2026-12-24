@@ -2,7 +2,7 @@
 
 Use a common Arrow API or a Parquet command line to predict retention, annotated MS2 spectra, collision-energy splines, CCS and inverse mobility on a local CPU. The [registry](src/peptide_predictors/weights.json) contains 22 model identifiers. It pins each file by SHA-256 and records provenance, supported tasks and the level of testing. Predictions never initiate a model download.
 
-Tested on Apple Silicon with Python 3.11. FASTA digestion, library assembly, search-engine export and Linux and Windows verification remain open.
+Tested on Apple Silicon with Python 3.11. The [public Linux CPU image](https://github.com/wolski/peptide-predictors/pkgs/container/peptide-predictors) supports x86-64 and ARM64. See [offline deployment and the three-species benchmark](docs/docker.md). The benchmark includes a fixed tryptic digest. General FASTA input, library assembly, search-engine export and Windows verification remain open.
 
 ## Local setup
 
@@ -15,7 +15,7 @@ uv pip install -c docs/macos-arm64-py311.txt -e '.[torch,prosit,compomics,ms2pip
 .venv/bin/peptide-predictors models verify deeplc im2deep
 ```
 
-DeepLC and IM2Deep use the files in their installed packages. All other models use the directory selected by `--model-dir`, then `PEPTIDE_MODELS`, then `models` in the working directory. This checkout contains a local pack outside Git. Choose a persistent directory and set `PEPTIDE_MODELS` to share one copy across environments.
+DeepLC and IM2Deep use the files in their installed packages. All other models use the directory selected by `--model-dir`, then `PEPTIDE_MODELS`, then `models` in the working directory. The external pack is separate from Git and the container image. Choose a persistent directory and set `PEPTIDE_MODELS` to share one copy across environments.
 
 ```sh
 # Explicit download from the registered public source
@@ -50,15 +50,17 @@ The dry run validates the selected rows and checks local weights without opening
 import pyarrow as pa
 from peptide_predictors import predict_im, predict_ms2, predict_rt, predict_splines
 
-precursors = pa.table({
-    "id": ["p1", "p2"],
-    "peptidoform": ["AAAAAA", "RHKDESTNQC[UNIMOD:4]GPAVILM[UNIMOD:35]FYW"],
-    "charge": [3, 3],
-    "precursor_mz": [149.0850256, 823.3877051],
-    "nce": [25.0, 27.0],
-    "instrument": ["Lumos", "Lumos"],
-    "fragmentation": ["HCD", "HCD"],
-})
+precursors = pa.table(
+    {
+        "id": ["p1", "p2"],
+        "peptidoform": ["AAAAAA", "RHKDESTNQC[UNIMOD:4]GPAVILM[UNIMOD:35]FYW"],
+        "charge": [3, 3],
+        "precursor_mz": [149.0850256, 823.3877051],
+        "nce": [25.0, 27.0],
+        "instrument": ["Lumos", "Lumos"],
+        "fragmentation": ["HCD", "HCD"],
+    }
+)
 rt = predict_rt(precursors, model="deeplc")
 mobility = predict_im(precursors, model="im2deep")
 splines = predict_splines(precursors)

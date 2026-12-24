@@ -48,7 +48,7 @@ jobs:
             -m pytest -q -p no:cacheprovider -m 'not models' /opt/tests
           docker run --rm --network none "$image" models verify deeplc im2deep
           docker run --rm --network none --entrypoint python "$image" \
-            -c 'import torch, tensorflow, ms2pip, peptdeep, im2deep, deeplc; assert torch.version.cuda is None'
+            -c 'import torch, tensorflow, ms2pip, peptdeep, im2deep, deeplc, numba; assert torch.version.cuda is None; assert numba.get_num_threads() == 1'
       - name: Publish tested platform image
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         env:

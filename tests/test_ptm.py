@@ -54,7 +54,7 @@ def test_ptm_2024_reference():
 @pytest.mark.xfail(
     strict=True,
     raises=AssertionError,
-    reason="Shared 2024 and 22PTM iRT weights miss Koina's 1e-6 threshold on arm64",
+    reason="Shared 2024 and 22PTM iRT weights miss Koina's 1e-6 threshold on tested CPUs",
 )
 def test_ptm_irt_published_tolerance():
     out = predict_rt(example(), model="prosit-2024-ptm-irt")

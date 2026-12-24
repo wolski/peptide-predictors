@@ -24,10 +24,11 @@ ARG REVISION
 LABEL org.opencontainers.image.source="https://github.com/wolski/peptide-predictors" \
       org.opencontainers.image.revision="$REVISION"
 COPY --from=build /opt/venv /opt/venv
+COPY pyproject.toml /opt/pyproject.toml
 COPY tests/ /opt/tests/
 COPY examples/orbitrap.json /opt/examples/orbitrap.json
 ENV HOME=/tmp HOME_DIR=/tmp PEPTIDE_MODELS=/models HF_HUB_OFFLINE=1 \
-    NUMBA_CACHE_DIR=/tmp/numba KERAS_HOME=/tmp/keras \
+    NUMBA_CACHE_DIR=/tmp/numba NUMBA_NUM_THREADS=1 KERAS_HOME=/tmp/keras \
     OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 \
     TF_NUM_INTRAOP_THREADS=1 TF_NUM_INTEROP_THREADS=1 TF_CPP_MIN_LOG_LEVEL=2
 WORKDIR /work
