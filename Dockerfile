@@ -1,5 +1,20 @@
 # syntax=docker/dockerfile:1
 ARG PROTEIN_FASTA_REVISION=9bee310caec351011b8339198f85ddf6eb06a808
+# Julia runs in its own project. Use the exact source and Manifest of our Pioneer fork.
+FROM julia:1.12.5-bookworm AS pioneer
+ARG PIONEER_REVISION=cd89324bd14d385fbc7279dab8d732f6ade8c8a8
+ENV JULIA_DEPOT_PATH=/opt/julia-depot: JULIA_PKG_PRECOMPILE_AUTO=0
+WORKDIR /opt/Pioneer
+RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates \
+    && git init . && git remote add origin https://github.com/wolski/Pioneer.jl.git \
+    && git fetch --depth 1 --filter=blob:none origin "$PIONEER_REVISION" \
+    && test "$(git rev-parse FETCH_HEAD)" = "$PIONEER_REVISION" \
+    && git checkout FETCH_HEAD -- Project.toml Manifest.toml LICENSE src assets \
+    && echo "$PIONEER_REVISION" > REVISION && rm -rf .git
+RUN julia --startup-file=no --project=. -e 'using Pkg; Pkg.instantiate(;allow_autoprecomp=false)' \
+    && rm -rf /opt/julia-depot/registries /opt/julia-depot/logs
+RUN julia --startup-file=no --project=. --pkgimages=no -O0 -e 'using Pioneer; @assert isdefined(Pioneer, :buildPionLib)'
+
 FROM python:3.12-slim-bookworm AS base
 ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 \
     PATH=/opt/venv/bin:$PATH
@@ -28,6 +43,10 @@ ARG PROTEIN_FASTA_REVISION
 LABEL org.opencontainers.image.source="https://github.com/wolski/peptide-predictors" \
       org.opencontainers.image.revision="$REVISION" \
       io.github.anndata-omics-bridge.protein-fasta.revision="$PROTEIN_FASTA_REVISION"
+COPY --from=pioneer /usr/local/julia /usr/local/julia
+COPY --from=pioneer /opt/ /opt/
+ENV PATH=/usr/local/julia/bin:$PATH PIONEER_PROJECT=/opt/Pioneer \
+    JULIA_DEPOT_PATH=/tmp/julia-depot:/opt/julia-depot: JULIA_PKG_OFFLINE=true
 COPY --from=build /opt/ /opt/
 COPY benchmarks/linux/ /opt/benchmarks/
 COPY pyproject.toml /opt/pyproject.toml
