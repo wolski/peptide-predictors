@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'; form-action 'none'; base-uri 'none'">
+<title>Peptide predictors · Configuration</title>
+<style>/* editor.css */</style>
+</head>
+<body>
+<header><div class="wrap bar">
+  <div class="brand"><svg width="36" height="36" viewBox="0 0 36 36" aria-hidden="true"><rect width="36" height="36" rx="10" fill="#067867"/><path d="M8 22v-5m5 10V9m5 14V13m5 15V7m5 14v-6" stroke="white" stroke-width="2.5" stroke-linecap="round"/></svg>Peptide predictors</div>
+  <span class="offline">Offline editor</span>
+  <div class="actions"><input id="file" type="file" accept=".json,application/json" hidden>
+  <button id="load"><svg viewBox="0 0 20 20"><path d="M4 12v4h12v-4M10 12V3m-4 4 4-4 4 4"/></svg>Load JSON</button>
+  <button class="primary" id="save"><svg viewBox="0 0 20 20"><path d="M4 12v4h12v-4M10 3v9m-4-4 4 4 4-4"/></svg>Export JSON</button></div>
+</div></header>
+<main class="wrap">
+  <div class="heading"><div><h1>Prediction settings</h1><p>Configure a local run and export its settings.</p></div>
+  <label class="preset">Starting point<select id="preset"><option value="default">Default · no filters</option><option value="orbitrap">Orbitrap</option><option value="astral">Astral</option><option value="timstof">timsTOF</option><option value="custom" disabled>Custom</option></select></label></div>
+  <div id="notice" role="alert" hidden></div>
+  <div class="layout">
+    <section class="card">
+      <nav aria-label="Settings"><button data-page="models">Models</button><button data-page="selection">Peptides &amp; precursors</button><button data-page="fragments">Fragments</button><button data-page="runtime">Run &amp; output</button></nav>
+      <div id="form"></div>
+    </section>
+    <aside>
+      <div class="preview"><div class="filebar"><b>{ }</b> config.json <button id="copy">Copy</button></div><pre id="json" aria-label="Live JSON preview" tabindex="0"></pre></div>
+      <div id="status" role="status"></div>
+      <p class="help">Weight availability reflects local files when this editor was created. Use <code>predict --dry-run</code> to verify inputs and checksums.</p>
+    </aside>
+  </div>
+</main>
+<script id="data" type="application/json">/* settings */</script>
+<script>/* editor.js */</script>
+</body>
+</html>

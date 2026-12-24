@@ -1,23 +1,31 @@
 [build-system]
-requires = ["hatchling>=1.25"]
-build-backend = "hatchling.build"
+requires = ["uv_build>=0.12.0,<0.13"]
+build-backend = "uv_build"
 
 [project]
 name = "peptide-predictors"
-version = "0.1.0.dev2"
+version = "0.1.0.dev3"
 description = "Local CPU inference for peptide retention times, mobility and annotated fragment spectra"
 readme = "README.md"
 requires-python = ">=3.11"
-dependencies = ["numpy>=1.26", "pyarrow>=16", "pyteomics>=4.7.5,<5"]
+dependencies = [
+    "cyclopts>=5.2,<6",
+    "loguru>=0.7.3,<0.8",
+    "numpy>=1.26",
+    "pyarrow>=16",
+    "pydantic>=2.10,<3",
+    "pyteomics>=4.7.5,<5",
+]
 
 [project.optional-dependencies]
 torch = ["torch>=2.8"]
 prosit = ["tensorflow>=2.20,<2.21"]
 compomics = ["deeplc==4.5.1", "im2deep==2.0.2", "psm-utils==1.5.5"]
-ms2pip = ["ms2pip==4.2.0", "psm-utils==1.5.5"]
+ms2pip = ["ms2pip==4.2.0", "ms2rescore-rs==0.6.1", "psm-utils==1.5.5"]
 alpha = [
     "peptdeep @ git+https://github.com/wolski/alphapeptdeep.git@bea6263dd61ea7724e95a586f16424dea7cb0855",
     "alphabase==1.10.1",
+    "pandas>=2,<3",
     "numpy<2",
     "pyarrow>=23.0.1,<26",
 ]
@@ -26,13 +34,53 @@ test = ["pytest>=8", "ruff>=0.12"]
 [project.scripts]
 peptide-predictors = "peptide_predictors.cli:main"
 
-[tool.hatch.metadata]
-allow-direct-references = true
+[dependency-groups]
+dev = [
+    "deptry>=0.25.1,<0.26",
+    "pre-commit>=4.5,<5",
+    "pyarrow-stubs>=20",
+    "pyright>=1.1.408,<2",
+    "pytest>=9,<10",
+    "pytest-cov>=7,<8",
+    "ruff==0.16.7",
+]
+docs = ["mkdocs-material>=9.7,<10"]
+
+[tool.uv]
+# The combined AlphaPeptDeep and TensorFlow environment needs NumPy 1.26.
+environments = ["python_version < '3.13'"]
+
+
+[tool.uv.build-backend]
+module-name = "peptide_predictors"
+
+[tool.coverage.run]
+branch = true
+relative_files = true
+source = ["peptide_predictors"]
+
+[tool.coverage.report]
+show_missing = true
+
+[tool.pyright]
+pythonVersion = "3.11"
+include = ["src/peptide_predictors/config.py", "src/peptide_predictors/cli.py", "src/peptide_predictors/ui.py", "src/peptide_predictors/workflow.py"]
+typeCheckingMode = "strict"
+
+[tool.deptry]
+known_first_party = ["peptide_predictors"]
+extend_exclude = ["benchmarks"]
+
+[tool.deptry.per_rule_ignores]
+# The alpha extra pins the runtime used by peptdeep. Test tools remain an installable extra.
+DEP002 = ["alphabase", "pytest", "ruff"]
 
 [tool.ruff]
 line-length = 100
+target-version = "py311"
 
 [tool.pytest.ini_options]
+addopts = "-ra --strict-config --strict-markers"
 testpaths = ["tests"]
 markers = ["models: requires local model weights and corresponding CPU runtimes"]
 

@@ -1,0 +1,63 @@
+{
+  "schema_version": 1,
+  "peptides": {
+    "min_length": 7,
+    "max_length": 50,
+    "min_mass_da": null,
+    "max_mass_da": null
+  },
+  "precursors": {
+    "min_mz": 390.0,
+    "max_mz": 1010.0,
+    "charges": [
+      2,
+      3,
+      4
+    ]
+  },
+  "instrument": {
+    "name": "Lumos",
+    "fragmentation": "HCD",
+    "nce": 30.0
+  },
+  "predictors": {
+    "rt": {
+      "model": "deeplc",
+      "calibration": null
+    },
+    "ms2": {
+      "model": "alphapeptdeep"
+    },
+    "im": {
+      "model": "im2deep"
+    }
+  },
+  "fragments": {
+    "min_mz": 150.0,
+    "max_mz": 2020.0,
+    "charges": [
+      1,
+      2
+    ],
+    "ion_types": [
+      "b",
+      "y"
+    ],
+    "neutral_losses": null,
+    "min_relative_intensity": 0.01,
+    "min_fragments": 4,
+    "top_n": 12,
+    "normalization": "native"
+  },
+  "runtime": {
+    "device": "cpu",
+    "offline": true,
+    "batch_size": 128,
+    "threads": null,
+    "sort_by_length": "auto"
+  },
+  "output": {
+    "directory": "results",
+    "format": "parquet"
+  }
+}

@@ -1,0 +1,8 @@
+site_name: Peptide predictors
+docs_dir: docs/guide
+theme:
+  name: material
+  font: false
+plugins: []
+nav:
+  - Local prediction settings: index.md

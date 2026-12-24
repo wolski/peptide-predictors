@@ -102,6 +102,29 @@ class AlphaIM(AlphaRT):
         )
 
 
+# Pinned peptdeep model_mgr.instrument_group keys. Validation also works without torch.
+INSTRUMENTS = (
+    "Lumos",
+    "Astral",
+    "timsTOF",
+    "QE",
+    "QEHFX",
+    "Elite",
+    "Velos",
+    "Eclipse",
+    "ThermoTOF",
+    "SciexTOF",
+    "Fusion",
+    "OrbitrapTribrid",
+    "ThermoTribrid",
+    "QE+",
+    "QEHF",
+    "Exploris",
+    "Exploris480",
+)
+_INSTRUMENT_KEYS = set(INSTRUMENTS) | {name.upper() for name in INSTRUMENTS}
+
+
 class AlphaMS2(AlphaRT):
     kind = "ms2"
     fields = ("charge", "nce", "instrument")
@@ -114,9 +137,7 @@ class AlphaMS2(AlphaRT):
         super().validate(p, row)
         check_charge(row["charge"], 6)
         check_nce(row["nce"])
-        from peptdeep.settings import global_settings
-
-        if row["instrument"] not in global_settings["model_mgr"]["instrument_group"]:
+        if row["instrument"] not in _INSTRUMENT_KEYS:
             raise ValueError("unsupported AlphaPeptDeep instrument")
 
     def _model(self):

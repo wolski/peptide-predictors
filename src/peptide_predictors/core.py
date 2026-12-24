@@ -5,7 +5,10 @@ from __future__ import annotations
 import json
 import math
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pyarrow as pa
@@ -61,9 +64,11 @@ def check_nce(value, low=0, high=100):
         raise ValueError(f"nce must be finite and strictly between {low} and {high}")
 
 
-def _length_order(adapter, peptides):
+def _length_order(adapter, peptides, policy="auto"):
     threshold = getattr(adapter, "sort_by_length_above", None)
-    if threshold is None:
+    if policy == "always":
+        threshold = 0
+    if policy == "never" or threshold is None:
         return None
     lengths = np.fromiter((len(p.sequence) for p in peptides), dtype=np.intp, count=len(peptides))
     if lengths.max() <= threshold or np.all(lengths[:-1] <= lengths[1:]):
@@ -71,8 +76,17 @@ def _length_order(adapter, peptides):
     return np.argsort(lengths, kind="stable")
 
 
-def run(table, adapter, model_dir, batch_size):
+Prepared = tuple[list[dict[str, Any]], list[Peptide]]
+
+
+def run(table: pa.Table, adapter: Any, model_dir: str | Path | None, batch_size: int) -> pa.Table:
     """Validate the complete request before opening weights or loading a runtime."""
+    prepared = validate(table, adapter, batch_size)
+    return execute(table, adapter, batch_size, prepared, verify(adapter.name, model_dir))
+
+
+def validate(table: pa.Table, adapter: Any, batch_size: int) -> Prepared:
+    """Validate a single task before any of the configured models are opened."""
     if not isinstance(table, pa.Table):
         raise TypeError("input must be a pyarrow.Table")
     if type(batch_size) is not int or batch_size < 1:
@@ -108,8 +122,23 @@ def run(table, adapter, model_dir, batch_size):
     if errors:
         raise ValueError("\n".join(errors))
 
-    path, members = verify(adapter.name, model_dir)
-    order = _length_order(adapter, peptides)
+    return rows, peptides
+
+
+def execute(
+    table: pa.Table,
+    adapter: Any,
+    batch_size: int,
+    prepared: Prepared,
+    verified: tuple[Path, dict[str, str]],
+    sort_by_length: str = "auto",
+    transform: Callable[[pa.Table], pa.Table] | None = None,
+) -> pa.Table:
+    """Execute a validated task with its verified weights."""
+    rows, peptides = prepared
+    path, members = verified
+    ids = table["id"]
+    order = _length_order(adapter, peptides, sort_by_length)
     if order is not None:
         peptides = [peptides[i] for i in order]
         rows = [rows[i] for i in order]
@@ -120,7 +149,7 @@ def run(table, adapter, model_dir, batch_size):
         for i in range(0, len(rows), batch_size):
             batch = slice(i, i + batch_size)
             result = adapter.predict(infer, peptides[batch], rows[batch], ids.slice(i, batch_size))
-            results.append(result)
+            results.append(transform(result) if transform else result)
     info = {
         "model": adapter.name,
         "schema_version": "1",

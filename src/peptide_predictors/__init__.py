@@ -1,6 +1,7 @@
 """Batch prediction from Arrow tables and verified local model artifacts."""
 
 from pathlib import Path
+from typing import Any
 
 import pyarrow as pa
 
@@ -23,7 +24,7 @@ _ADAPTERS = {
 }
 
 
-def _adapter(task, name, calibration=None):
+def _adapter(task: str, name: str, calibration: pa.Table | None = None) -> Any:
     spec = MODELS.get(name)
     if not spec or task not in spec["tasks"]:
         raise ValueError(f"unknown model {name!r} for {task}")

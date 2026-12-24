@@ -1,28 +1,105 @@
-"""Local Parquet command line and explicit weight management."""
+"""Command-line interface for local peptide predictions and weight management."""
 
-import argparse
+# NumPy and Arrow stubs contain partially typed method signatures.
+# pyright: reportUnknownMemberType=false
+from __future__ import annotations
+
+import json
+import sys
+import webbrowser
+from collections.abc import Sequence
+from contextlib import redirect_stdout
 from pathlib import Path
+from typing import Literal
 from zipfile import BadZipFile
 
+import cyclopts
 import pyarrow.parquet as pq
+from loguru import logger
 
-from . import predict_im, predict_ms2, predict_rt, predict_splines
+from . import _adapter, core  # pyright: ignore[reportPrivateUsage]
+from .config import PredictionConfig, Preset, load_config
+from .config import preset as make_preset
 from .registry import MODELS, install, verify
+from .ui import write_editor
+from .workflow import predict as run_config
+
+app = cyclopts.App(name="peptide-predictors", help="Predict peptide properties on a local CPU.")
+config_app = cyclopts.App(name="config", help="Create, edit and validate JSON settings.")
+app.command(config_app)
 
 
-def _models(args):
-    selected = args.names or list(MODELS)
-    failures = []
+@config_app.command
+def init(*, preset: Preset | None = None) -> None:
+    """Print a complete configuration. Presets add illustrative selection limits."""
+    cfg = make_preset(preset) if preset else PredictionConfig()
+    print(cfg.model_dump_json(indent=2))
+
+
+@config_app.command
+def schema() -> None:
+    """Print JSON Schema for the current configuration version."""
+    print(json.dumps(PredictionConfig.model_json_schema(), indent=2))
+
+
+@config_app.command
+def validate(file: Path, *, resolved: bool = False) -> None:
+    """Validate JSON and model compatibility without requiring local weights."""
+    cfg = load_config(file.read_text(encoding="utf-8"))
+    print(cfg.model_dump_json(indent=2) if resolved else "Configuration valid")
+
+
+@config_app.command
+def ui(*, output: Path | None = None, model_dir: Path | None = None, open: bool = True) -> None:
+    """Create a standalone editor. Use --no-open to only print the HTML path."""
+    path = write_editor(output, model_dir)
+    print(path)
+    if open and not webbrowser.open(path.as_uri()):
+        logger.warning("Open the printed path in your browser.")
+
+
+@app.command
+def predict(
+    input: Path, *, config: Path, model_dir: Path | None = None, dry_run: bool = False
+) -> None:
+    """Run configured tasks. --dry-run validates inputs and weights without inference."""
+    cfg = load_config(config.read_text(encoding="utf-8"))
+    # AlphaPeptDeep installs a root logging handler on stdout during import.
+    # Keep adapter diagnostics separate from the machine-readable run manifest.
+    with redirect_stdout(sys.stderr):
+        report = run_config(input, cfg, model_dir=model_dir, dry_run=dry_run)
+    print(json.dumps(report, indent=2))
+
+
+@app.command
+def models(
+    action: Literal["list", "verify", "download"],
+    *names: str,
+    all: bool = False,
+    source: Path | None = None,
+    model_dir: Path | None = None,
+) -> None:
+    """List, verify or explicitly download models. Use --source for an offline pack."""
+    if action == "download" and not (names or all):
+        raise ValueError("download requires model names or --all")
+    if names and all:
+        raise ValueError("choose model names or --all")
+    if source is not None and action != "download":
+        raise ValueError("--source is only valid with download")
+    if invalid := set(names) - MODELS.keys():
+        raise ValueError("unknown model: " + ", ".join(sorted(invalid)))
+    failures: list[str] = []
     print(
         "model", "tasks", "version", "extra", "validation", "license", "source", "weights", sep="\t"
     )
-    for name in selected:
+    for name in names or MODELS:
         spec = MODELS[name]
         try:
-            if args.action == "download":
-                path = install(name, args.model_dir, args.source)
-            else:
-                path, _ = verify(name, args.model_dir)
+            path = (
+                install(name, model_dir, source)
+                if action == "download"
+                else verify(name, model_dir)[0]
+            )
             status = f"verified {path}"
         except (OSError, ValueError, ImportError, KeyError, BadZipFile) as exc:
             status = str(exc)
@@ -38,66 +115,87 @@ def _models(args):
             status,
             sep="\t",
         )
-    if failures and args.action != "list":
+    if failures and action != "list":
         raise ValueError("model checks failed for " + ", ".join(failures))
 
 
-def main():
-    parser = argparse.ArgumentParser(description="Predict on the CPU using local weights only.")
-    commands = parser.add_subparsers(required=True)
-    manage = commands.add_parser("models", help="List, verify or explicitly install weights.")
-    manage.set_defaults(call=_models)
-    manage.add_argument("action", choices=("list", "verify", "download"))
-    manage.add_argument("names", nargs="*")
-    manage.add_argument("--all", action="store_true")
-    manage.add_argument(
-        "--source", type=Path, help="Use a local pack instead of accessing the network."
-    )
-    manage.add_argument("--model-dir", type=Path)
-    for name, call, default in (
-        ("rt", predict_rt, "chronologer"),
-        ("ms2", predict_ms2, None),
-        ("splines", predict_splines, "altimeter"),
-        ("im", predict_im, "im2deep"),
-    ):
-        cmd = commands.add_parser(name, help=call.__doc__)
-        cmd.set_defaults(call=call)
-        cmd.add_argument("input", type=Path)
-        cmd.add_argument("output", type=Path)
-        models = [k for k, v in MODELS.items() if name in v["tasks"]]
-        cmd.add_argument("--model", choices=models, required=default is None, default=default)
-        cmd.add_argument("--model-dir", type=Path)
-        cmd.add_argument("--batch-size", type=int, default=128)
-        if name == "rt":
-            cmd.add_argument(
-                "--calibration", type=Path, help="Parquet with peptidoform and rt_minutes."
-            )
-    args = parser.parse_args()
+def _single(
+    task: str,
+    source: Path,
+    output: Path,
+    model: str,
+    model_dir: Path | None,
+    batch_size: int,
+    calibration: Path | None = None,
+) -> None:
+    if output.exists():
+        raise FileExistsError(f"output already exists: {output}")
+    reference = pq.ParquetFile(calibration).read() if calibration else None
+    adapter = _adapter(task, model, reference)
+    result = core.run(pq.ParquetFile(source).read(), adapter, model_dir, batch_size)
+    with output.open("xb") as handle:
+        pq.write_table(result, handle)
+
+
+@app.command
+def rt(
+    input: Path,
+    output: Path,
+    *,
+    model: str = "chronologer",
+    model_dir: Path | None = None,
+    batch_size: int = 128,
+    calibration: Path | None = None,
+) -> None:
+    """Predict retention. DeepLC accepts --calibration with peptidoform and rt_minutes."""
+    _single("rt", input, output, model, model_dir, batch_size, calibration)
+
+
+@app.command
+def ms2(
+    input: Path, output: Path, *, model: str, model_dir: Path | None = None, batch_size: int = 128
+) -> None:
+    """Predict annotated spectra from a Parquet table."""
+    _single("ms2", input, output, model, model_dir, batch_size)
+
+
+@app.command
+def splines(
+    input: Path,
+    output: Path,
+    *,
+    model: str = "altimeter",
+    model_dir: Path | None = None,
+    batch_size: int = 128,
+) -> None:
+    """Predict Altimeter splines from a Parquet table."""
+    _single("splines", input, output, model, model_dir, batch_size)
+
+
+@app.command
+def im(
+    input: Path,
+    output: Path,
+    *,
+    model: str = "im2deep",
+    model_dir: Path | None = None,
+    batch_size: int = 128,
+) -> None:
+    """Predict CCS and inverse mobility from a Parquet table."""
+    _single("im", input, output, model, model_dir, batch_size)
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """Run the command with clean JSON on stdout and diagnostics on stderr."""
+    logger.remove()
+    logger.add(sys.stderr, format="{message}", level="INFO")
     try:
-        if args.call is _models:
-            if args.action == "download" and not (args.names or args.all):
-                parser.error("download requires model names or --all")
-            if args.names and args.all:
-                parser.error("choose model names or --all")
-            if args.source is not None and args.action != "download":
-                parser.error("--source is only valid with download")
-            if invalid := set(args.names) - MODELS.keys():
-                parser.error("unknown model: " + ", ".join(sorted(invalid)))
-            return _models(args)
-        if args.output.exists():
-            parser.error(f"output already exists: {args.output}")
-        data = pq.ParquetFile(args.input).read()
-        kwargs = {}
-        if getattr(args, "calibration", None):
-            kwargs["calibration"] = pq.ParquetFile(args.calibration).read()
-        result = args.call(
-            data, model=args.model, model_dir=args.model_dir, batch_size=args.batch_size, **kwargs
-        )
-        with args.output.open("xb") as handle:
-            pq.write_table(result, handle)
-    except (ValueError, OSError, ImportError) as exc:
-        parser.error(str(exc))
+        app(sys.argv[1:] if argv is None else argv, result_action="return_value")
+    except (OSError, ImportError, ValueError, BadZipFile) as error:
+        logger.error(str(error))
+        raise SystemExit(2) from error
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

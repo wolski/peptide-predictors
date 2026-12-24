@@ -66,7 +66,7 @@ printf 'peptdeep @ file://%s/dist/peptdeep-1.5.2.dev0-py3-none-any.whl\n' "$PWD"
 uv venv --offline --python 3.11 .venv-full
 uv pip install --offline --python .venv-full/bin/python --overrides "$override" \
     -c docs/macos-arm64-py311.txt \
-    'dist/peptide_predictors-0.1.0.dev2-py3-none-any.whl[torch,prosit,compomics,ms2pip,alpha,test]'
+    'dist/peptide_predictors-0.1.0.dev3-py3-none-any.whl[torch,prosit,compomics,ms2pip,alpha,test]'
 uv pip check --offline --python .venv-full/bin/python
 ```
 

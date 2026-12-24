@@ -28,6 +28,22 @@ DeepLC and IM2Deep use the files in their installed packages. All other models u
 
 Only the download command without a local source uses the network. Existing files must pass verification and are never replaced. UniSpec and Prosit 2020 HCD require our local CPU exports. An online download of all models into an empty directory reports these missing files. See [model sources and test evidence](docs/models.md). The verification column concerns file integrity. The validation column distinguishes numerical comparisons from execution checks.
 
+## JSON configuration and offline editor
+
+From the project directory, run the following commands in an environment with the package installed.
+
+```sh
+peptide-predictors config ui
+peptide-predictors config init --preset orbitrap > config.json
+peptide-predictors config schema > schema.json
+peptide-predictors config validate config.json --resolved
+peptide-predictors predict precursors.parquet --config config.json --dry-run
+```
+
+The editor runs from a single local HTML file. It provides a live JSON preview, model compatibility checks, weight availability and three editable instrument presets. Export from the editor or initialize from the CLI. Skip the initialization command when using an exported file.
+
+The dry run validates the selected rows and checks local weights without opening a model. On a prediction host, omit `--dry-run` to write one Parquet file per enabled task, resolved settings and a run manifest. See the [configuration guide](docs/guide/index.md) for selection order, units, precedence and a Python example.
+
 ## Python and CLI
 
 ```python
@@ -86,3 +102,17 @@ Output tables keep the input ID type. RT adds `rt` with its scale in schema meta
 The [offline length-sorting benchmark](benchmarks/README.md) compares end-to-end prediction times and output agreement across all 25 model and task combinations on an Apple M4 Pro. Its shared cohort covers lengths 7–30. The [long-peptide check](docs/models.md#length-sorting) also exercises the 40- and 50-residue padding groups in Prosit 2026.
 
 Run `.venv/bin/python -m pytest -m 'not models'` for input and registry checks. For the full suite, use the [offline Mac procedure](docs/models.md#offline-mac-check). The shared Prosit 2024 and 22-PTM iRT checkpoint has one explicit expected failure against the original 10⁻⁶ threshold. Altimeter computes each immonium mass independently of earlier annotations, which changes 51 values in the public fixture.
+
+
+## Development checks
+
+The [FGCZ Python template](https://github.com/fgcz/fgcz_python_project_template) provides the conventions for uv builds, Cyclopts, Loguru, strict Pyright, Ruff, deptry, pytest, pre-commit and MkDocs. The combined AlphaPeptDeep and TensorFlow lock targets Python 3.11 and 3.12. Keep the development environment separate from the installation containing all model extras.
+
+```sh
+export UV_PROJECT_ENVIRONMENT=.venv-check
+uv sync --frozen --group docs --python 3.12
+uv run --frozen pre-commit run --all-files
+uv run --frozen pre-commit run --hook-stage pre-push --all-files
+```
+
+With a populated cache, set `UV_OFFLINE=1`. The hooks run the non-model suite and enforce strict types and full line and branch coverage for the four JSON workflow modules. The [browser test](tests/editor.cjs) uses a locally installed Playwright and Chromium only in development. Pass a generated HTML path and an empty scratch directory to `node tests/editor.cjs`. No Node.js installation is required by the editor itself.

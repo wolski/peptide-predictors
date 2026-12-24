@@ -7,17 +7,18 @@ import shutil
 from importlib import metadata
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import Any
 from urllib.request import urlopen
 from zipfile import ZipFile
 
 MODELS = json.loads(Path(__file__).with_name("weights.json").read_text(encoding="utf-8"))
 
 
-def model_root(directory=None):
+def model_root(directory: str | Path | None = None) -> Path:
     return Path(directory or os.environ.get("PEPTIDE_MODELS", "models")).expanduser()
 
 
-def _root(spec, directory):
+def weight_root(spec: dict[str, Any], directory: Path | str | None) -> Path:
     if name := spec.get("package"):
         try:
             dist = metadata.distribution(name)
@@ -29,9 +30,9 @@ def _root(spec, directory):
     return model_root(directory)
 
 
-def verify(name, directory=None):
+def verify(name: str, directory: Path | str | None = None) -> tuple[Path, dict[str, str]]:
     spec = MODELS[name]
-    root = _root(spec, directory)
+    root = weight_root(spec, directory)
     for filename, digest in spec["files"].items():
         path = root / filename
         if not path.is_file():
@@ -75,10 +76,12 @@ def _stage(spec, stage):
         _fetch(url, target)
 
 
-def install(name, directory=None, source=None):
+def install(
+    name: str, directory: Path | str | None = None, source: Path | str | None = None
+) -> Path:
     """Verify existing files or stage a verified pack, without replacing existing weights."""
     spec = MODELS[name]
-    root = _root(spec, directory)
+    root = weight_root(spec, directory)
     dest = root / spec["artifact"]
     if "package" in spec or dest.exists():
         return verify(name, directory)[0]

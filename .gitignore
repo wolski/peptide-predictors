@@ -11,3 +11,7 @@ models/
 *.pb
 *.parquet
 .DS_Store
+
+.coverage*
+coverage.xml
+site/

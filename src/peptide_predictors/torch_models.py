@@ -59,6 +59,7 @@ class Chronologer(TorchCPU):
 
 
 class UniSpec(TorchCPU):
+    peak_limit: int | None = 200
     name = "unispec"
     fields = ("charge", "nce", "instrument")
     metadata: ClassVar[dict[str, str]] = {
@@ -97,7 +98,7 @@ class UniSpec(TorchCPU):
         raw = infer(features).numpy().copy()
         if not np.isfinite(raw).all() or (raw.max(axis=1) <= 0).any():
             raise ValueError("invalid UniSpec spectrum")
-        mz, y, labels = self.math.ToSpec(raw, info)
+        mz, y, labels = self.math.ToSpec(raw, info, top=self.peak_limit or raw.shape[1])
         result = spectrum(ids, rows, labels, mz, y, y != -1)
         indices = np.nonzero(y != -1)[0]
         return result.append_column(
@@ -118,6 +119,7 @@ def cubic_basis(knots, x):
 
 
 class AltimeterSplines(TorchCPU):
+    peak_limit: int | None = 200
     name = "altimeter"
     fields = ("charge",)
     metadata: ClassVar[dict[str, str]] = {
@@ -167,7 +169,7 @@ class AltimeterSplines(TorchCPU):
                 max_mz=np.inf,
             )
             auc[j, invalid] = -np.inf
-        order = np.argsort(-auc, axis=1)[:, :200]
+        order = np.argsort(-auc, axis=1)[:, : self.peak_limit]
         index = np.arange(len(rows))[:, None]
         return order, mz[index, order], coefs.transpose(0, 2, 1)[index, order], knots
 
