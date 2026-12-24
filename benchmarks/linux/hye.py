@@ -5,7 +5,6 @@ import hashlib
 import json
 import os
 import platform
-import re
 import subprocess
 import time
 from collections import Counter
@@ -14,11 +13,9 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import numpy as np
-import pyarrow as pa
 import pyarrow.parquet as pq
 
 from peptide_predictors.config import preset
-from peptide_predictors.workflow import select_precursors
 
 FASTA_SHA256 = "d9ac434d88492c10c8e9a587ee7dbc9480fa0995fa07a6ba35a7da8abf39aa25"
 
@@ -28,60 +25,64 @@ def sha(path):
         return hashlib.file_digest(handle, "sha256").hexdigest()
 
 
-def digest(path):
-    """Use unique canonical fully tryptic peptides with no missed cleavages."""
-    if sha(path) != FASTA_SHA256:
-        raise ValueError("wrong HYE FASTA checksum")
-    species = Counter()
-    peptides = set()
-    for entry in path.read_text().split(">")[1:]:
-        header, *lines = entry.splitlines()
-        taxon = header.split()[0].rsplit("_", 1)[-1]
-        if "Cont_" in header or taxon not in {"HUMAN", "YEAST", "ECOLI"}:
-            species["excluded"] += 1
-            continue
-        species[taxon] += 1
-        for sequence in re.split(r"(?<=[KR])(?!P)", "".join(lines).rstrip("*")):
-            if 7 <= len(sequence) <= 30 and re.fullmatch("[ACDEFGHIKLMNPQRSTVWY]+", sequence):
-                peptides.add(sequence)
-    if not peptides or min(species[t] for t in ("HUMAN", "YEAST", "ECOLI")) < 1000:
-        raise ValueError("incomplete three-species digest")
-    return sorted(peptides), species
+def digest(path, dest):
+    """Run the installed producer and check the Parquet handoff before prediction."""
+    subprocess.run(
+        ["protein-fasta", "precursors", "--profile", "hye", "--fasta", path, "--out", dest],
+        check=True,
+        stdout=subprocess.DEVNULL,
+    )
+    manifest = json.loads((dest / "manifest.json").read_text())
+    if manifest["schema_version"] != "0.1" or manifest["request"]["profile"] != "hye":
+        raise ValueError("unexpected protein-fasta manifest")
+    if list(manifest["sources_sha256"].values()) != [sha(path)]:
+        raise ValueError("wrong protein-fasta input")
+    for name in ("precursors.parquet", "proteins.parquet"):
+        if sha(dest / name) != manifest["files_sha256"][name]:
+            raise ValueError(f"checksum mismatch for {name}")
+    table = pq.read_table(
+        dest / "precursors.parquet",
+        columns=["id", "form_id", "peptidoform", "charge", "precursor_mz"],
+    )
+    if len(table) != manifest["counts"]["precursors"]:
+        raise ValueError("wrong precursor count")
+    return table, manifest["counts"]
 
 
 def prepare(path, shards):
-    peptides, species = digest(path)
+    if sha(path) != FASTA_SHA256:
+        raise ValueError("wrong HYE FASTA checksum")
+    if shards < 1:
+        raise ValueError("expected a positive shard count")
+    dest = Path("protein-fasta")
+    precursors, counts = digest(path, dest)
+    if counts["unique_peptides"] != 678725 or len(precursors) != 900193:
+        raise ValueError("incomplete three-species digest")
+    headers = pq.read_table(dest / "proteins.parquet", columns=["header"])["header"]
+    species = Counter(header.split()[0].rsplit("_", 1)[-1] for header in headers.to_pylist())
+    species["excluded"] = counts["excluded_records"]
     cfg = preset("orbitrap")
     cfg.peptides.max_length = 30
     cfg.precursors.charges = [2, 3]
     cfg.runtime.batch_size = 256
     cfg.runtime.threads = 1
     checksums = {}
-    count = 0
+    # Round-robin by sorted form, keeping both charges together and the producer IDs intact.
+    assignment = precursors["form_id"].to_numpy() % shards
+    inputs = precursors.drop(["form_id"])
     for index in range(shards):
         shard = Path(f"part-{index:03d}")
         shard.mkdir()
-        seqs = peptides[index::shards]
-        forms = [seq.replace("C", "C[UNIMOD:4]") for seq in seqs]
-        keys = np.arange(index, len(peptides), shards, dtype=np.int64)
-        table = pa.table(
-            {
-                "id": np.repeat(keys * 2, 2) + np.tile([0, 1], len(keys)),
-                "peptidoform": [s for s in forms for _ in range(2)],
-                "charge": np.tile([2, 3], len(keys)),
-            }
-        )
-        table, _ = select_precursors(table, cfg)
-        # Retain the calculated m/z for exact reproducibility across subsequent calls.
-        count += len(table)
+        table = inputs.take(np.flatnonzero(assignment == index))
         pq.write_table(table, shard / "input.parquet")
         (shard / "config.json").write_text(cfg.model_dump_json(indent=2))
         checksums[shard.name] = sha(shard / "input.parquet")
     return {
         "fasta_sha256": FASTA_SHA256,
         "proteins": dict(species),
-        "unique_peptides": len(peptides),
-        "precursor_rows": count,
+        "unique_peptides": counts["unique_peptides"],
+        "precursor_rows": len(precursors),
+        "producer_manifest_sha256": sha(dest / "manifest.json"),
         "shards": checksums,
         "config": cfg.model_dump(),
     }

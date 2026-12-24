@@ -9,5 +9,10 @@
 !examples/orbitrap.json
 !docker/
 !docker/constraints.txt
+!benchmarks/
+!benchmarks/linux/
+!benchmarks/linux/hye.py
+!benchmarks/linux/compare.py
+!benchmarks/linux/test_fasta.py
 **/__pycache__/
 **/*.pyc

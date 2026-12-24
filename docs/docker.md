@@ -26,6 +26,21 @@ options=(--rm --user "$(id -u):$(id -g)" --network none --cap-drop ALL
          -v "$models:/models:ro")
 ```
 
+## Prepare precursors from FASTA
+
+The image includes [protein-fasta](https://github.com/anndata-omics-bridge/protein-fasta) in its own Python 3.13 environment. The Python 3.11 prediction environment uses NumPy 1.26. Both commands run offline in the same image and exchange Parquet. The [Dockerfile](../Dockerfile) pins the producer revision. For a native installation, put that revision's `protein-fasta[cli]` executable on PATH from a separate Python 3.13 environment. Existing precursor tables can go straight to prediction.
+
+Place a FASTA file named `proteins.fasta` in the work directory. This example uses fully tryptic peptides with fixed carbamidomethylation on C. The producer keeps the protein origins, resolved settings and checksums alongside the precursor table.
+
+```bash
+run=("${options[@]}" -v "$work:/work")
+docker run "${run[@]}" --entrypoint protein-fasta "$id" precursors \
+  --fasta proteins.fasta --cut 'K*,R*,!*P' --missed-cleavages 0 \
+  --min-pep-len 7 --max-pep-len 30 --fixed-mod 'UniMod:4,57.021464,C' \
+  --min-pr-charge 2 --max-pr-charge 3 --min-pr-mz 390 --max-pr-mz 1010 --out dataset
+docker run "${run[@]}" "$id" predict dataset/precursors.parquet --config /opt/examples/orbitrap.json
+```
+
 ## Verify and predict
 
 The following commands use the local image ID. Keep the shell variables from the previous block. Supply a precursor table with unique IDs, peptidoforms and charges as described in the [configuration guide](guide/index.md).
@@ -48,21 +63,20 @@ docker run "${run[@]}" --entrypoint python "$id" \
 
 ## Repeat the three-species run
 
-From the repository root with the variables above, point `fasta` at the ProteoBench mixed human, yeast and E. coli FASTA. [The script](../benchmarks/linux/hye.py) verifies the input SHA-256, digests the sequences and creates 48 deterministic shards. It runs the installed CLI once per shard and verifies the output tables, manifests and hashes. The wall time includes CLI startup, model loading, prediction, filtering, Parquet export and verification. FASTA preparation is timed separately. The resource limits below match the two test servers. Lower the worker count and adjust the limits for smaller hosts.
+Point `fasta` at the ProteoBench mixed human, yeast and E. coli FASTA. [The benchmark](../benchmarks/linux/hye.py) ships in the image. It verifies the input SHA-256, runs `protein-fasta precursors --profile hye`, checks the producer manifest and groups the 900,193 precursors into 48 deterministic shards by form ID. It runs the installed prediction CLI once per shard and verifies the output tables, manifests and hashes. The wall time includes CLI startup, model loading, prediction, filtering, Parquet export and verification. FASTA preparation is timed separately. The resource limits below match the two test servers. Lower the worker count and adjust the limits for smaller hosts.
 
 ```bash
 fasta="$PWD/ProteoBenchFASTA_MixedSpecies_HYE.fasta"
-scripts="$PWD/benchmarks/linux"
 mkdir "$work/hye"
 docker run "${options[@]}" --cpus=24 --memory=145g \
-  -v "$work/hye:/work" -v "$scripts/hye.py:/opt/hye.py:ro" \
+  -v "$work/hye:/work" \
   -v "$fasta:/opt/hye.fasta:ro" -e IMAGE_ID="$id" -e REVISION="$rev" \
-  --entrypoint python "$id" /opt/hye.py --fasta /opt/hye.fasta
+  --entrypoint python "$id" /opt/benchmarks/hye.py --fasta /opt/hye.fasta
 ```
 
 Copy each completed run to the same host under `$work/amd64` and `$work/arm64` respectively. The [comparison](../benchmarks/linux/compare.py) requires identical FASTA and precursor file hashes, settings and revision. It checks output hashes and matches retained fragments on precursor ID and annotation so that a different peak order does not affect the result. Counts of unmatched rows accompany the numerical differences on common rows.
 
 ```bash
-docker run "${options[@]}" -v "$scripts:/scripts:ro" -v "$work:/work:ro" \
-  --entrypoint python "$id" /scripts/compare.py /work/amd64 /work/arm64
+docker run "${options[@]}" -v "$work:/work:ro" \
+  --entrypoint python "$id" /opt/benchmarks/compare.py /work/amd64 /work/arm64
 ```
