@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>Peptide length and local prediction time</title>
+<style>
+*{box-sizing:border-box}
+:root{--ink:#152f41;--muted:#526779;--border:#d9e1e5;--win:#006c5b;--lose:#a64d21;--paper:#fff;--highlight:#e9f5f2}
+body{margin:0;color:var(--ink);background:#f3f6f7;font:15px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+main{margin:auto;padding:32px 24px 42px;max-width:1240px}
+header{display:flex;justify-content:space-between;align-items:flex-end;gap:20px;flex-wrap:wrap}
+h1,h2,p{margin:0}
+h1{font-size:clamp(26px,3.2vw,39px);line-height:1.17;letter-spacing:-.035em;font-weight:700;margin:8px 0 12px}
+h2{font-size:18px;letter-spacing:-.01em}
+.kicker{color:var(--win);font-size:12px;letter-spacing:.11em;text-transform:uppercase;font-weight:700}
+.sub,small,footer{color:var(--muted);font-size:13px}
+.lead{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin:22px 0}
+.lead div{background:var(--ink);color:#fff;padding:16px 20px;border-radius:10px}
+.lead span{display:block;color:#b5e4d4;font-size:13px}
+.lead strong{font-size:26px;display:block;letter-spacing:-.015em;margin:3px 0}
+.lead small{color:#e6eef1}
+.panel{background:var(--paper);border:1px solid var(--border);border-radius:12px;overflow:hidden}
+.tools{padding:16px;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px}
+label{color:var(--muted);font-size:13px;white-space:nowrap}
+select{color:var(--ink);font:inherit;font-weight:500;background:var(--paper);border:1px solid #b9c8cf;border-radius:6px;padding:6px;margin-left:4px}
+.scroll{overflow-x:auto}
+table{width:100%;min-width:890px;border-collapse:collapse;font-size:13px;font-variant-numeric:tabular-nums;text-align:right}
+th,td{white-space:nowrap;padding:9px 10px;border-top:1px solid #e9edf0}
+th{text-align:right;font-size:12px;background:#f5f8f9;color:var(--muted)}
+td:first-child,th:first-child{padding-left:16px;text-align:left;font-weight:600}
+td:nth-child(2),th:nth-child(2){text-align:left}
+td:last-child,th:last-child{text-align:left;padding-right:16px}
+td.plot{width:32%;padding:0 6px}
+td svg{display:block;width:100%;height:28px;overflow:visible}
+td.pos{color:var(--win);font-weight:650}
+td.neg{color:var(--lose);font-weight:650}
+tr.anchor{background:var(--highlight)}
+tbody tr:hover{background:#fff4d8}
+.note{padding:14px 16px;background:#f8fafb;border-top:1px solid var(--border);color:var(--muted);font-size:13px}
+.bad{color:#9d3100;font-weight:600}
+.legend{display:flex;justify-content:space-between;gap:18px;flex-wrap:wrap;margin:10px 0;color:var(--muted);font-size:13px}
+footer{display:grid;grid-template-columns:1fr 1fr;gap:24px;margin-top:18px}
+details{margin-top:16px;color:var(--muted);font-size:13px}
+summary{cursor:pointer;font-weight:600;color:var(--ink)}
+@media(max-width:670px){main{padding:18px 12px}.lead{grid-template-columns:1fr;gap:6px}.lead div{padding:10px 14px}.lead strong{font-size:21px}.lead span{display:inline-block;float:right}footer{grid-template-columns:1fr}}
+</style>
+<main>
+<header><div><div class="kicker">Offline benchmark · Apple M4 Pro · CPU</div>
+<h1>Does sorting peptides by length save time?</h1>
+<p class="sub">1,024 precursors · 7–30 residues · 8 batches of 128 · <span id="coverage"></span></p></div>
+<p class="sub">6 paired measurements per task</p></header>
+<section class="lead" aria-label="AlphaPeptDeep highlights" id="highlights"></section>
+<div class="panel">
+<div class="tools"><h2>End-to-end time by task</h2>
+<label>Show <select id="task"><option value="">All tasks</option><option>MS2</option><option>RT</option><option>IM</option><option>Splines</option></select></label>
+<label>Order <select id="order"><option value="gain">Time saved</option><option value="base">Mixed runtime</option><option value="model">Model name</option></select></label>
+<label>Change <select id="unit"><option value="pct">Percent</option><option value="ms">Milliseconds</option></select></label>
+</div>
+<div class="scroll"><table aria-label="Paired timing results">
+<thead><tr><th>Model</th><th>Task</th><th>Mixed ms</th><th>Sorted ms</th><th>Saved</th><th id="scale"></th><th>Wins</th><th>Values</th></tr></thead>
+<tbody id="rows"></tbody>
+</table></div>
+<div class="note">Each dot shows one pair. The dark vertical mark is the median paired saving. Positive values favor sorting. Wins count the pairs where sorting took less time. Hover over a plot for individual results.</div>
+</div>
+<div class="legend"><span id="count"></span><span>Mixed and sorted times are separate medians.</span></div>
+<footer>
+<p><b>What was timed</b><br>Parquet decoding in memory, optional global length sorting, input validation, weight verification and loading, CPU prediction, restoring original ID order and Parquet encoding. Process startup, disk I/O for Parquet and the first call in each arm are excluded.</p>
+<p><b>What was checked</b><br>ID order, schema, annotations, masses and settings must agree exactly. Predicted values use an absolute tolerance of 10⁻⁶ plus 10⁻⁵ times the absolute mixed value. A flag means at least one value exceeded that limit. Accuracy against experimental measurements is outside this test.</p>
+</footer>
+<details open><summary>Two follow-up checks</summary>
+<p>MS²PIP saved 5.8% in a second process on the same inputs. Sorting won five out of six pairs in each run and returned identical values. Only the first run is in the chart.</p>
+<p>One DeepLC result, ALTSELANARDESK, changed by 0.00000763 in uncalibrated RT. This exceeds the benchmark tolerance near zero. All results passed the package’s existing DeepLC threshold with absolute and relative tolerances of 10⁻⁵.</p></details>
+<details><summary>How to read the AlphaPeptDeep comparison</summary>
+<p>Both orderings used the patched fork. Global sorting reduced the number of same-length groups from 162 to 31. The extra MS2 control retained the tool’s existing per-batch sort, which leaves the same 162 groups. It is excluded from the 25-task table.</p><p id="extra"></p></details>
+</main>
+<script>
+const data=[{"name":"alphapeptdeep","task":"im","control":"mixed","base":[421.986042,430.530167,441.927208,422.902416,437.200709,425.118125],"sorted":[307.452083,316.465375,314.453667,311.695666,312.727792,309.503167],"outside":0,"parity":"within tolerance"},{"name":"alphapeptdeep","task":"ms2","control":"mixed","base":[999.224542,979.6265,983.942541,1022.711917,981.352792,983.962209],"sorted":[762.124417,755.867209,749.351083,749.350292,752.1125,750.678292],"outside":0,"parity":"within tolerance"},{"name":"alphapeptdeep","task":"ms2","control":"workaround","base":[970.420292,983.767541,975.830334,1005.043083,969.314125,970.154708],"sorted":[762.124417,755.867209,749.351083,749.350292,752.1125,750.678292],"outside":0,"parity":"within tolerance"},{"name":"alphapeptdeep","task":"rt","control":"mixed","base":[446.149417,441.704916,443.332292,441.024583,428.293458,456.907208],"sorted":[301.808333,293.594042,299.363833,302.556,295.765083,296.781875],"outside":0,"parity":"within tolerance"},{"name":"altimeter","task":"ms2","control":"mixed","base":[5594.285917,5684.038292,5754.274125,5583.403583,5642.981792,5600.490542],"sorted":[5615.665583,5644.724625,5718.927167,5598.08975,5671.756208,5585.890625],"outside":0,"parity":"exact"},{"name":"altimeter","task":"splines","control":"mixed","base":[5650.353209,5797.94075,5755.294834,5581.468708,5684.842875,5706.593625],"sorted":[5712.890667,5722.803542,5615.187083,5684.3635,5624.148541,5738.673542],"outside":0,"parity":"exact"},{"name":"chronologer","task":"rt","control":"mixed","base":[901.398833,895.172792,900.09,872.75525,878.109333,876.429541],"sorted":[921.950291,896.957875,877.403916,870.4115,881.765792,873.733459],"outside":0,"parity":"exact"},{"name":"deeplc","task":"rt","control":"mixed","base":[7449.903459,7392.757417,7386.5935,7409.455958,7575.57125,7442.115666],"sorted":[7502.634166,7490.071791,7471.426167,7467.144,7407.125125,7436.486458],"outside":1,"parity":"outside tolerance"},{"name":"im2deep","task":"im","control":"mixed","base":[5922.722083,5804.884541,5738.326334,5776.464084,5753.308875,5813.74975],"sorted":[5780.139417,5752.62775,5784.364125,5721.303917,5745.998916,5803.184084],"outside":0,"parity":"exact"},{"name":"ms2pip-hcd2021","task":"ms2","control":"mixed","base":[2043.97975,1913.799833,1875.147291,2091.721083,2101.858625,1952.152167],"sorted":[1881.271375,1965.822625,1799.223125,1765.196958,1832.255333,1821.981167],"outside":0,"parity":"exact"},{"name":"prosit-2020-hcd","task":"ms2","control":"mixed","base":[3303.531542,3281.978084,3204.98925,3234.255375,3209.893125,3293.650458],"sorted":[3351.158709,3360.318958,3226.006959,3265.083208,3279.974375,3218.009791],"outside":0,"parity":"exact"},{"name":"prosit-2023-timstof","task":"ms2","control":"mixed","base":[10476.068084,10945.817959,10623.140709,10793.766834,10773.905708,10759.364666],"sorted":[10503.050916,10513.773584,11039.187875,10935.491959,11109.985583,10786.795333],"outside":0,"parity":"within tolerance"},{"name":"prosit-2024-ptm-irt","task":"rt","control":"mixed","base":[8801.588667,8811.396125,8783.216083,8794.841917,8780.975292,8777.505958],"sorted":[8794.501334,8801.933,8811.963542,8807.574083,8756.972125,8757.844541],"outside":0,"parity":"exact"},{"name":"prosit-2024-ptm","task":"ms2","control":"mixed","base":[10116.778542,10095.443416,10077.596875,10073.484125,10062.659042,10115.906625],"sorted":[10082.949458,10077.594041,10181.984084,10077.515583,10070.596583,10058.336917],"outside":0,"parity":"within tolerance"},{"name":"prosit-2025-22ptm-irt","task":"rt","control":"mixed","base":[9065.083584,8850.202666,8828.708375,9032.036375,8806.9995,8885.393584],"sorted":[8985.114709,8991.597375,8911.917917,8906.87225,8797.104708,8769.645666],"outside":0,"parity":"exact"},{"name":"prosit-2025-22ptm","task":"ms2","control":"mixed","base":[9845.739125,9829.665542,9909.652917,9857.705833,9814.392542,9853.594167],"sorted":[9850.0355,9879.003583,9900.944208,9878.410916,9813.453208,9893.077791],"outside":0,"parity":"within tolerance"},{"name":"prosit-2025-40ptm-irt","task":"rt","control":"mixed","base":[8637.783459,8605.960792,8924.991375,8563.035167,8604.600916,8610.102708],"sorted":[8635.17925,8611.569541,8656.35225,8605.416666,8609.166125,8602.27125],"outside":0,"parity":"exact"},{"name":"prosit-2025-40ptm","task":"ms2","control":"mixed","base":[10059.759167,10062.260625,10044.746166,10043.984833,9993.232166,10031.858625],"sorted":[10008.280375,9995.125459,10094.059,10024.933958,10047.640958,10005.34525],"outside":0,"parity":"within tolerance"},{"name":"prosit-2025-lac-irt","task":"rt","control":"mixed","base":[1709.763625,1754.534792,1713.98,1703.871917,1705.461958,1717.400833],"sorted":[1710.120166,1734.762917,1733.481083,1701.702459,1703.499167,1722.6395],"outside":0,"parity":"exact"},{"name":"prosit-2025-lac","task":"ms2","control":"mixed","base":[2865.863666,2791.280083,2794.192791,2792.111625,2791.529583,2818.43],"sorted":[2843.314666,2841.549792,2819.454625,2812.73025,2821.781,2793.558583],"outside":0,"parity":"within tolerance"},{"name":"prosit-2025-ptm1-irt","task":"rt","control":"mixed","base":[1744.301084,1714.061083,1730.488709,1698.942375,1699.280041,1733.286667],"sorted":[1694.829458,1693.917875,1727.726709,1739.37375,1703.090083,1697.382583],"outside":0,"parity":"exact"},{"name":"prosit-2025-ptm1","task":"ms2","control":"mixed","base":[2867.898791,2772.991083,2788.482041,2758.714,2805.549375,2785.659708],"sorted":[2808.61375,2820.259417,2787.377083,2808.595375,2827.230625,2828.2735],"outside":0,"parity":"within tolerance"},{"name":"prosit-2025-ptm2-irt","task":"rt","control":"mixed","base":[1725.718333,1707.293833,1725.593583,1708.081625,1703.247958,1783.085458],"sorted":[1709.991291,1727.576042,1733.787083,1720.86,1728.26675,1783.961125],"outside":0,"parity":"exact"},{"name":"prosit-2025-ptm2","task":"ms2","control":"mixed","base":[2828.446958,2772.450417,2787.516875,2854.418875,2811.502458,2859.714834],"sorted":[2794.730209,2818.868208,2809.194334,2845.478333,2844.462917,2822.685167],"outside":0,"parity":"within tolerance"},{"name":"prosit-2026-metamorpheus","task":"ms2","control":"mixed","base":[592.078875,570.682375,569.371208,556.910667,553.47475,571.962041],"sorted":[573.0055,570.361917,573.038875,558.867708,557.26075,558.524166],"outside":0,"parity":"exact"},{"name":"unispec","task":"ms2","control":"mixed","base":[6844.932916,6936.37,6808.117,6926.504917,6956.394792,6668.283125],"sorted":[6796.340458,6882.144875,6855.877708,6842.184083,6726.109709,6722.14925],"outside":0,"parity":"exact"}];
+const el=id=>document.getElementById(id);
+const format=x=>x.toLocaleString('en-US',{minimumFractionDigits:1,maximumFractionDigits:1});
+const signed=x=>Math.abs(x)<0.005?'≈0':(x>0?'+':'')+x.toFixed(Math.abs(x)<1 ? 2 : 1);
+const median=a=>{let b=[...a].sort((x,y)=>x-y);return (b[2]+b[3])/2};
+const saving=(d,pct)=>d.base.map((t,i)=>(t-d.sorted[i])*(pct?100/t:1));
+const diff=(d,pct)=>median(saving(d,pct));
+const taskName=t=>({rt:'RT',ms2:'MS2',im:'IM',splines:'Splines'})[t];
+const main=data.filter(d=>d.control==='mixed');
+el('coverage').textContent=new Set(main.map(d=>d.name)).size+' models · '+main.length+' of 25 tasks';
+const extra=data.find(d=>d.control==='workaround');
+el('highlights').innerHTML=main.filter(d=>d.name==='alphapeptdeep').sort((a,b)=>diff(b,true)-diff(a,true)).map(d=>
+'<div><span>AlphaPeptDeep · '+taskName(d.task)+'</span><strong>'+format(diff(d,true))+'% less time</strong><small>'+format(median(d.base))+' → '+format(median(d.sorted))+' ms</small></div>').join('');
+el('extra').textContent='Median MS2 time with per-batch sorting was '+format(median(extra.base))+' ms. Global sorting saved '+format(diff(extra,true))+'% relative to that control.';
+function render(){
+const pct=el('unit').value==='pct',order=el('order').value;
+const view=main.filter(d=>!el('task').value||taskName(d.task)===el('task').value);
+view.sort((a,b)=>order==='model'?a.name.localeCompare(b.name):order==='base'?median(b.base)-median(a.base):diff(b,pct)-diff(a,pct));
+const all=view.flatMap(d=>saving(d,pct));
+const step=pct?5:25,low=step*Math.floor(Math.min(-step,...all)/step),high=step*Math.ceil(Math.max(step,...all)/step);
+const x=t=>100*(t-low)/(high-low)+'%';
+const suffix=pct?'%':' ms';
+el('scale').innerHTML='<div style="position:relative;text-align:left">'+low+suffix+'<span style="position:absolute;left:'+x(0)+';transform:translateX(-50%)">0</span><span style="float:right">+'+high+suffix+'</span></div>';
+el('count').textContent=view.length+' tasks shown';
+el('rows').innerHTML=view.map(d=>{
+ const dots=saving(d,pct),m=median(dots),color=m>=0?'var(--win)':'var(--lose)';
+ const svg='<svg role="img" aria-label="Six pair savings"><title>'+dots.map(v=>signed(v)+suffix).join(' · ')+'</title>'+
+ '<line x1="'+x(0)+'" x2="'+x(0)+'" y1="0" y2="28" stroke="#8b9da5"/>'+
+ '<line x1="'+x(0)+'" x2="'+x(m)+'" y1="14" y2="14" stroke="'+color+'" stroke-width="4" opacity=".38"/>'+
+ dots.map((t,i)=>'<circle cx="'+x(t)+'" cy="'+(6+i*3)+'" r="2.3" fill="'+color+'" opacity=".52"/>').join('')+
+ '<line x1="'+x(m)+'" x2="'+x(m)+'" y1="4" y2="24" stroke="'+color+'" stroke-width="3"/></svg>';
+ return '<tr class="'+(d.name==='alphapeptdeep'?'anchor':'')+'"><td>'+d.name+'</td><td>'+taskName(d.task)+'</td><td>'+format(median(d.base))+'</td><td>'+format(median(d.sorted))+'</td><td class="'+(m>=0?'pos':'neg')+'">'+signed(m)+suffix+'</td><td class="plot">'+svg+'</td><td>'+dots.filter(t=>t>0).length+'/6</td><td class="'+(d.outside?'bad':'')+'">'+(d.outside?d.outside+' flagged':d.parity)+'</td></tr>';
+}).join('');
+}
+document.querySelectorAll('select').forEach(s=>s.addEventListener('change',render));
+render();
+</script>
+</html>

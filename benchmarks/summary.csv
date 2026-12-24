@@ -1,0 +1,27 @@
+model,task,baseline,output_rows,baseline_ms,sorted_ms,paired_saving_pct,q25_pct,q75_pct,sorted_wins,sort_and_restore_ms,parity,max_outside_per_trial
+alphapeptdeep,im,mixed,1024,427.824,312.212,27.169,26.656,28.152,6,0.407,within tolerance,0
+alphapeptdeep,ms2,mixed,54756,983.952,751.395,23.719,23.447,23.814,6,2.109,within tolerance,0
+alphapeptdeep,ms2,workaround,54756,973.125,751.395,22.894,22.462,23.198,6,2.109,within tolerance,0
+alphapeptdeep,rt,mixed,1024,442.519,298.073,32.413,31.636,33.267,6,0.418,within tolerance,0
+altimeter,ms2,mixed,78663,5621.736,5630.195,-0.001,-0.352,0.526,3,2.445,exact,0
+altimeter,splines,mixed,78663,5695.718,5698.627,0.253,-0.971,1.239,3,2.73,exact,0
+chronologer,rt,mixed,1024,886.641,879.585,0.035,-0.362,0.298,3,0.45,exact,0
+deeplc,rt,mixed,1024,7425.786,7469.285,-0.743,-1.056,-0.12,2,0.371,outside tolerance,1
+im2deep,im,mixed,1024,5790.674,5766.384,0.541,0.141,0.941,5,0.384,exact,0
+ms2pip-hcd2021,ms2,mixed,27378,1998.066,1827.118,7.314,4.704,11.61,5,1.079,exact,0
+prosit-2020-hcd,ms2,mixed,65346,3258.117,3272.529,-1.197,-1.998,-0.73,1,1.644,exact,0
+prosit-2023-timstof,ms2,mixed,65346,10766.635,10861.144,-0.785,-2.668,-0.256,1,1.76,within tolerance,0
+prosit-2024-ptm-irt,rt,mixed,1024,8789.029,8798.217,0.094,-0.088,0.195,4,0.399,exact,0
+prosit-2024-ptm,ms2,mixed,65346,10086.52,10077.555,0.068,-0.069,0.295,3,1.857,within tolerance,0
+prosit-2025-22ptm-irt,rt,mixed,1024,8867.798,8909.395,0.497,-0.679,1.198,4,0.406,exact,0
+prosit-2025-22ptm,ms2,mixed,65346,9849.667,9878.707,-0.127,-0.353,-0.004,2,1.887,within tolerance,0
+prosit-2025-40ptm-irt,rt,mixed,1024,8608.032,8610.368,-0.011,-0.062,0.076,3,0.38,exact,0
+prosit-2025-40ptm,ms2,mixed,65346,10044.365,10016.607,0.227,-0.321,0.45,4,1.873,within tolerance,0
+prosit-2025-lac-irt,rt,mixed,1024,1711.872,1716.38,0.047,-0.234,0.124,3,0.41,exact,0
+prosit-2025-lac,ms2,mixed,65346,2793.152,2820.618,-0.821,-1.039,0.405,2,2.203,within tolerance,0
+prosit-2025-ptm1-irt,rt,mixed,1024,1722.275,1700.236,0.667,-0.128,1.847,4,0.422,exact,0
+prosit-2025-ptm1,ms2,mixed,65346,2787.071,2814.437,-1.151,-1.661,-0.163,2,2.239,within tolerance,0
+prosit-2025-ptm2-irt,rt,mixed,1024,1716.838,1727.921,-0.611,-1.078,-0.156,1,0.446,exact,0
+prosit-2025-ptm2,ms2,mixed,65346,2819.975,2820.777,-0.232,-1.074,0.972,3,2.04,within tolerance,0
+prosit-2026-metamorpheus,ms2,mixed,65346,570.027,564.615,-0.148,-0.571,1.776,3,1.928,exact,0
+unispec,ms2,mixed,203068,6885.719,6819.262,0.746,-0.349,1.108,4,6.239,exact,0

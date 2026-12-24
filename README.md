@@ -81,4 +81,6 @@ Output tables keep the input ID type. RT adds `rt` with its scale in schema meta
 
 ## Tests
 
+The [offline length-sorting benchmark](benchmarks/README.md) compares end-to-end prediction times and output agreement across all 25 model and task combinations on an Apple M4 Pro.
+
 Run `.venv/bin/python -m pytest -m 'not models'` for input and registry checks. For the full suite, use the [offline Mac procedure](docs/models.md#offline-mac-check). The shared Prosit 2024 and 22-PTM iRT checkpoint has one explicit expected failure against the original 10⁻⁶ threshold. Altimeter computes each immonium mass independently of earlier annotations, which changes 51 values in the public fixture.
