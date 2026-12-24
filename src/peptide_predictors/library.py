@@ -75,14 +75,15 @@ class Digestion:
 
     def arguments(self) -> list[str]:
         """Pass explicit options to the producer without copying defaults or chemistry."""
-        args = []
+        args: list[str] = []
         for field in fields(self):
-            value = getattr(self, field.name)
+            value: str | float | int | bool | list[str] | None = getattr(self, field.name)
             flag = "--" + field.name.replace("_", "-")
             if isinstance(value, bool):
                 args.append(flag if value else "--no-" + flag[2:])
             elif value is not None:
-                for item in value if isinstance(value, list) else [value]:
+                values: list[str | float | int] = [*value] if isinstance(value, list) else [value]
+                for item in values:
                     args.extend([flag, str(item)])
         return args
 
@@ -166,7 +167,7 @@ def library(
         cfg.output.directory = str(results)
         with redirect_stdout(sys.stderr):
             report = predict(inputs, cfg, model_dir=model_dir, retain_splines=writer.retain_splines)
-        metadata = pq.read_schema(results / "rt.parquet").metadata or {}
+        metadata = pq.ParquetFile(results / "rt.parquet").schema_arrow.metadata or {}
         provenance = {
             **stats,
             "version": version("peptide-predictors"),
@@ -189,7 +190,7 @@ def library(
         else:
             # Reserve the final name exclusively. Publish the manifest last.
             out_lib.mkdir()
-            moved = []
+            moved: list[Path] = []
             try:
                 for item in sorted(pending.iterdir(), key=lambda p: p.name == "manifest.json"):
                     os.link(item, out_lib / item.name)

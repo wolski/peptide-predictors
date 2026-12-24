@@ -45,7 +45,8 @@ _FIELDS = {
     "Flags": _I,
     "Source.Id": _S,
 }
-SCHEMA = pa.schema([pa.field(name, dtype, nullable=False) for name, dtype in _FIELDS.items()])
+_COLUMNS = [pa.field(name, dtype, nullable=False) for name, dtype in _FIELDS.items()]
+SCHEMA = pa.schema(_COLUMNS)
 
 
 def _ions(dataset: Path, projected: Path, results: Path) -> pl.LazyFrame:
@@ -105,7 +106,7 @@ def write_library(
         )
         .select(SCHEMA.names)
     )
-    schema = SCHEMA.with_metadata({b"peptide-predictors": json.dumps(provenance).encode()})
+    schema = pa.schema(_COLUMNS, metadata={b"peptide-predictors": json.dumps(provenance).encode()})
     rows = 0
     with pq.ParquetWriter(target, schema, compression="zstd") as writer:
         for batch in data.collect_batches(chunk_size=131072):

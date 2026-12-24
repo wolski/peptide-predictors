@@ -35,7 +35,7 @@ def _orders(sequence: str) -> Iterator[list[int]]:
 def reverse_decoys(sequences: list[str]) -> dict[str, list[int]]:
     """Keep distinct base peptides disjoint even after collapsing isobaric I/L."""
     occupied = {s.replace("I", "L") for s in sequences}
-    result = {}
+    result: dict[str, list[int]] = {}
     for sequence in sequences:
         for order in _orders(sequence):
             key = "".join(sequence[i] for i in order).replace("I", "L")
@@ -46,14 +46,34 @@ def reverse_decoys(sequences: list[str]) -> dict[str, list[int]]:
     return result
 
 
+# Pin the native schema explicitly. The Rust reader needs 32-bit Utf8 offsets.
+_TYPES = {
+    "candidate_id": pa.uint32(),
+    "base_peptide_id": pa.uint32(),
+    "peptidoform_id": pa.uint32(),
+    "peptidoform": pa.string(),
+    "charge": pa.int32(),
+    "precursor_mz": pa.float64(),
+    "predicted_irt": pa.float32(),
+    "predicted_im": pa.float64(),
+    "label": pa.string(),
+    "protein": pa.string(),
+    "n_fragments": pa.int32(),
+    "protein_ids": pa.string(),
+    "protein_names": pa.string(),
+    "genes": pa.string(),
+    "mz": pa.float64(),
+    "predicted_intensity": pa.float32(),
+    "name": pa.string(),
+    "ion_type": pa.string(),
+    "ordinal": pa.int32(),
+    "frag_charge": pa.int32(),
+    "cardinality": pa.int32(),
+}
+
+
 def _write(frame: pl.DataFrame, path: Path, *, nullable: bool) -> None:
-    # Rust expects Utf8 with 32-bit offsets. Narrow in row groups.
-    schema = pa.schema(
-        [
-            pa.field(f.name, pa.string() if pa.types.is_large_string(f.type) else f.type, nullable)
-            for f in frame.head(0).to_arrow().schema
-        ]
-    )
+    schema = pa.schema([pa.field(name, _TYPES[name], nullable) for name in frame.columns])
     with pq.ParquetWriter(path, schema, compression="zstd") as writer:
         for chunk in frame.iter_slices(262144):
             writer.write_table(chunk.to_arrow().cast(schema))

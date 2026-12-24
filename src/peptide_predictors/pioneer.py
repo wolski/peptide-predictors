@@ -80,9 +80,9 @@ class Pioneer(PairedWriter):
         provenance: dict[str, Any],
     ) -> None:
         if (
-            ions["charge"].max() > 7
-            or peaks["Fragment.Charge"].max() > 3
-            or ions["n_fragments"].max() > 31
+            (ions["charge"] > 7).any()
+            or (peaks["Fragment.Charge"] > 3).any()
+            or (ions["n_fragments"] > 31).any()
         ):
             raise ValueError(
                 "Pioneer compact encoding needs precursor charge <= 7, fragment charge <= 3 and top_n <= 31"

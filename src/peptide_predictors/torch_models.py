@@ -7,6 +7,7 @@ from typing import ClassVar
 
 import numpy as np
 import pyarrow as pa
+from numpy.typing import NDArray
 
 from ._koina import rt
 from ._koina.altimeter import FragmentFilter
@@ -121,7 +122,9 @@ class UniSpec(TorchCPU):
         )
 
 
-def cubic_basis(knots, x):
+def cubic_basis(
+    knots: NDArray[np.float32] | NDArray[np.float64], x: NDArray[np.float64]
+) -> NDArray[np.float64]:
     """Cox-de Boor recurrence for all four cubic basis functions per precursor."""
     x = x[:, None]
     if np.any(np.diff(knots, axis=1) <= 0) or not np.isfinite(knots).all():

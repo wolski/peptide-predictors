@@ -36,8 +36,11 @@ function write_precursors(stage, dest)
         ions[!, col] = String.(ions[!, col])
     end
     ions.structural_mods = Vector{Union{Missing,String}}(ions.structural_mods)
-    ions.isotopic_mods = Vector{Union{Missing,String}}(missing, n)
     ions.start_idx = [UInt32.(collect(starts)) for starts in ions.start_idx]
+    # Polars marks every Arrow field nullable. Pioneer's numeric getters require
+    # concrete non-nullable primitive types, even when a column has no nulls.
+    disallowmissing!(ions, Not(:structural_mods))
+    ions.isotopic_mods = Vector{Union{Missing,String}}(missing, n)
     ions.length = UInt8.(length.(ions.sequence))
     ions.sulfur_count = sulfurs.(ions.sequence)
     ions.entrapment_group_id = zeros(UInt8, n)
@@ -100,6 +103,9 @@ function verify_library(dest, ions, starts, fragments)
         lookup = P.getFragmentLookupTable(lib)
         prec = P.getPrecursors(lib)
         length(prec) == nrow(ions) || error("precursor count changed")
+        P.getMz(prec) == ions.mz || error("precursor m/z mismatch")
+        P.getIrt(prec) == ions.irt || error("retention time mismatch")
+        P.getCharge(prec) == ions.prec_charge || error("charge mismatch")
         all(isequal.(P.getStructuralMods(prec), ions.structural_mods)) || error("PTM mismatch")
         P.getIsDecoy(prec) == ions.is_decoy || error("decoy flag mismatch")
         lookup.prec_frag_ranges == starts || error("fragment range mismatch")
