@@ -1,0 +1,153 @@
+"""Shared validation, artifact verification and Arrow results."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+import re
+from dataclasses import dataclass
+from pathlib import Path
+
+import numpy as np
+import pyarrow as pa
+
+WEIGHTS = json.loads(Path(__file__).with_name("weights.json").read_text(encoding="utf-8"))
+AA = r"[ACDEFGHIKLMNPQRSTVWY]"
+TOKEN = re.compile(rf"({AA})(?:\[UNIMOD:([1-9][0-9]*)\])?")
+FORM = re.compile(rf"(?:\[UNIMOD:([1-9][0-9]*)\]-)?((?:{TOKEN.pattern})+)")
+STANDARD_MODS = {("C", 4), ("M", 35)}
+
+
+@dataclass(frozen=True)
+class Peptide:
+    sequence: str
+    mods: dict[int, int]
+    nterm: int
+
+    @classmethod
+    def parse(cls, text: str) -> Peptide:
+        if not isinstance(text, str) or not (match := FORM.fullmatch(text)):
+            raise ValueError(
+                f"unsupported peptidoform {text!r}, expected uppercase residues with [UNIMOD:id]"
+            )
+        tokens = TOKEN.findall(match[2])
+        return cls(
+            "".join(aa for aa, _ in tokens),
+            {i: int(m) for i, (_, m) in enumerate(tokens) if m},
+            int(match[1] or 0),
+        )
+
+    def validate(self, *, max_length, mods=STANDARD_MODS, nterm=(), require_cam=True):
+        if not 2 <= len(self.sequence) <= max_length:
+            raise ValueError(f"expected 2-{max_length} residues")
+        if self.nterm and self.nterm not in nterm:
+            raise ValueError(f"unsupported N-terminal UNIMOD:{self.nterm}")
+        for i, aa in enumerate(self.sequence):
+            mod = self.mods.get(i)
+            if mod and (aa, mod) not in mods:
+                raise ValueError(f"unsupported {aa}[UNIMOD:{mod}] at position {i + 1}")
+            if require_cam and aa == "C" and mod != 4:
+                raise ValueError(f"expected C[UNIMOD:4] at position {i + 1}")
+
+
+def check_charge(value, maximum):
+    if type(value) is not int or not 1 <= value <= maximum:
+        raise ValueError(f"charge must be an integer from 1 to {maximum}")
+
+
+def check_nce(value, low=0, high=100):
+    if type(value) not in (int, float) or not math.isfinite(value) or not low < value < high:
+        raise ValueError(f"nce must be finite and strictly between {low} and {high}")
+
+
+def verify(directory: Path, name: str) -> tuple[Path, dict[str, str]]:
+    members = {k: v for k, v in WEIGHTS.items() if k == name or k.startswith(name + "/")}
+    if not members:
+        raise ValueError(f"unregistered artifact {name}")
+    for filename, digest in members.items():
+        path = directory / filename
+        if not path.is_file():
+            raise FileNotFoundError(f"missing local model file {path}")
+        with path.open("rb") as f:
+            if hashlib.file_digest(f, "sha256").hexdigest() != digest:
+                raise ValueError(f"SHA-256 mismatch for {path}")
+    return directory / name, members
+
+
+def run(table, adapter, model_dir, batch_size):
+    """Validate the complete request before opening weights or loading a runtime."""
+    if not isinstance(table, pa.Table):
+        raise TypeError("input must be a pyarrow.Table")
+    if type(batch_size) is not int or batch_size < 1:
+        raise ValueError("batch_size must be a positive integer")
+    if not len(table):
+        raise ValueError("empty input")
+    columns = ("id", "peptidoform", *adapter.fields)
+    for field in columns:
+        if table.column_names.count(field) != 1:
+            raise ValueError(f"expected one {field!r} column")
+    ids = table["id"]
+    if not (
+        pa.types.is_string(ids.type)
+        or pa.types.is_large_string(ids.type)
+        or pa.types.is_integer(ids.type)
+    ):
+        raise ValueError("expected string or integer id")
+    rows = table.select(columns).to_pylist()
+    seen = set()
+    peptides = []
+    errors = []
+    for index, row in enumerate(rows):
+        key = row["id"]
+        try:
+            if key is None or (isinstance(key, str) and not key.strip()) or key in seen:
+                raise ValueError("empty or duplicate id")
+            seen.add(key)
+            peptide = Peptide.parse(row["peptidoform"])
+            adapter.validate(peptide, row)
+            peptides.append(peptide)
+        except ValueError as exc:
+            errors.append(f"row {index + 1}, id={key!r}: {exc}")
+    if errors:
+        raise ValueError("\n".join(errors))
+
+    path, members = verify(Path(model_dir), adapter.artifact)
+    results = []
+    with adapter.open(path) as infer:
+        for i in range(0, len(rows), batch_size):
+            batch = slice(i, i + batch_size)
+            result = adapter.predict(infer, peptides[batch], rows[batch], ids.slice(i, batch_size))
+            results.append(result)
+    info = {
+        "model": adapter.name,
+        "schema_version": "1",
+        "weights": json.dumps(members, sort_keys=True),
+        **adapter.metadata,
+    }
+    return pa.concat_tables(results).replace_schema_metadata(info)
+
+
+def spectrum(ids, rows, annotation, mz, intensity, valid):
+    """Remove only positions marked invalid by the adapter. Preserve true zeros."""
+    if not valid.any(axis=1).all():
+        raise ValueError(f"no fragments for input ids {ids.filter(~valid.any(axis=1)).to_pylist()}")
+    values = intensity[valid]
+    masses = mz[valid]
+    if not (
+        np.all(np.isfinite(values))
+        and np.all(values >= 0)
+        and np.all(np.isfinite(masses))
+        and np.all(masses > 0)
+    ):
+        raise ValueError("invalid fragment m/z or intensity")
+    i = np.nonzero(valid)[0]
+    return pa.table(
+        {
+            "id": ids.take(i),
+            "nce": np.asarray([r["nce"] for r in rows], dtype=np.float64)[i],
+            "annotation": pa.array(annotation[valid], type=pa.string()),
+            "mz": masses.astype(np.float64),
+            "intensity": values.astype(np.float32),
+        }
+    )
