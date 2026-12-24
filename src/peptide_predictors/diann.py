@@ -10,6 +10,7 @@ import polars as pl
 import pyarrow as pa
 import pyarrow.parquet as pq
 
+from .config import PredictionConfig
 from .library_fields import fragments, proteins
 
 _S, _I, _F = pa.string(), pa.int64(), pa.float32()
@@ -135,13 +136,16 @@ def write_library(
 
 
 class Diann:
-    paired = False
+    retain_splines = False
+
+    def configure(self, cfg: PredictionConfig) -> None:
+        if set(cfg.fragments.ion_types or []) - {"b", "y"}:
+            raise ValueError("DIA-NN export supports only b/y ions")
+        cfg.fragments.ion_types = cfg.fragments.ion_types or ["b", "y"]
 
     def validate(self, path: Path) -> None:
         if path.suffix != ".parquet":
             raise ValueError("--out-lib must name a new .parquet file")
-
-    retain_splines = False
 
     def prepare(self, dataset: Path, stage: Path, stats: dict[str, Any]) -> Path:
         return dataset / "precursors.parquet"

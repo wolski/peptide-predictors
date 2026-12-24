@@ -93,6 +93,7 @@ function verify_library(dest, ions, starts, fragments)
     entries = JSON.parsefile(joinpath(dest, "fragment_indices.json"))["indexes"]
     widths = [item["partition_width_da"] for item in entries]
     widths == collect(P.FRAGMENT_INDEX_WIDTHS) || error("missing Pioneer index width")
+    sample = Float32[]
     for item in entries
         index = (main=String(item["main"]), presearch=String(item["presearch"]))
         lib = P.loadSpectralLibrary(dest, params; fragment_index=index)
@@ -103,12 +104,18 @@ function verify_library(dest, ions, starts, fragments)
         P.getIsDecoy(prec) == ions.is_decoy || error("decoy flag mismatch")
         lookup.prec_frag_ranges == starts || error("fragment range mismatch")
         P.getFragments(lookup) == fragments || error("fragment content changed after reload")
+        if lookup isa P.SplineFragmentLookup
+            first_peaks = view(P.getFragments(lookup), P.getPrecFragRange(lookup, 1))
+            top = only(f for f in first_peaks if P.getRank(f) == 1)
+            sample = [P.getIntensity(top, P.prepare_spline_fractions(x, P.getKnots(lookup)))
+                      for x in (23f0, 30f0, 35f0)]
+        end
         for i in 1:length(prec)
             r = P.getPrecFragRange(lookup, i)
             issorted(view(fragments, r), by=P.getMz) || error("fragment order mismatch")
         end
     end
-    return widths
+    return widths, sample
 end
 
 function index_library(stage)
@@ -129,11 +136,11 @@ function index_library(stage)
         fragments = Vector{P.CompactFrag{Float32}}(undef, length(t.pid))
     end
     starts = build_indexes(t, ions, dest, model, fragments)
-    widths = verify_library(dest, ions, starts, fragments)
+    widths, sample = verify_library(dest, ions, starts, fragments)
     revision = joinpath(dirname(Base.active_project()), "REVISION")
     result = (; index_widths_da=widths, julia=string(VERSION), pioneer=string(pkgversion(P)),
                 revision=isfile(revision) ? strip(read(revision, String)) : "local project",
-                splines=hasproperty(t, :coefficients))
+                splines=hasproperty(t, :coefficients), sample_intensities=sample)
     write(joinpath(stage, "verified.json"), JSON.json(result))
 end
 

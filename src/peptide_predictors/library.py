@@ -122,7 +122,7 @@ def library(
         min_fr_mz: Override minimum fragment m/z.
         max_fr_mz: Override maximum fragment m/z.
         predictor: Predict spectra and RT (implicit).
-        gen_spec_lib: Generate a target library (implicit).
+        gen_spec_lib: Generate the requested library (implicit).
         dry_run: Count precursors without loading models or creating output.
     """
     if not predictor or not gen_spec_lib:
@@ -138,22 +138,17 @@ def library(
         cfg.fragments.min_mz = min_fr_mz
     if max_fr_mz is not None:
         cfg.fragments.max_mz = max_fr_mz
+    writer = {"diann": Diann, "mumdia": MuMDIA, "pioneer": Pioneer}[format]()
+    writer.configure(cfg)
     cfg = PredictionConfig.model_validate(cfg.model_dump())
-    inputs = [item for path in fasta for item in ("--fasta", str(path))]
-    args = ["precursors", *inputs, *digestion.arguments()]
+    fasta_args = [item for path in fasta for item in ("--fasta", str(path))]
+    args = ["precursors", *fasta_args, *digestion.arguments()]
     if dry_run:
         print(_producer(*args, "--dry-run").strip())
         return
     if out_lib is None:
         raise ValueError("--out-lib is required")
-    writer = {"diann": Diann, "mumdia": MuMDIA, "pioneer": Pioneer}[format]()
     writer.validate(out_lib)
-    if writer.paired:
-        if set(cfg.fragments.ion_types or []) - {"b", "y"} or cfg.fragments.neutral_losses:
-            raise ValueError("native libraries require intact b/y ions")
-        cfg.fragments.ion_types = cfg.fragments.ion_types or ["b", "y"]
-        cfg.fragments.neutral_losses = []
-        cfg = PredictionConfig.model_validate(cfg.model_dump())
     if out_lib.exists() or out_lib.is_symlink():
         raise FileExistsError(f"output already exists: {out_lib}")
     out_lib.parent.mkdir(parents=True, exist_ok=True)

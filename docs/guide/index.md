@@ -78,9 +78,59 @@ For individual raw outputs, use `rt`, `ms2`, `im` or `splines` with input and ou
 
 ## Spectral libraries
 
-`peptide-predictors library --fasta proteins.fasta --out-lib targets.speclib.parquet` prepares target ions with protein-fasta and joins predicted spectra by precursor ID. The producer uses ProForma internally. The output follows the 29-column DIA-NN 2.7 fragment-level Parquet layout with UniMod labels. Binary `.speclib` files are a different format. The command creates a new file and refuses to replace an existing one.
+Use `peptide-predictors library --fasta proteins.fasta --profile hye --format diann --out-lib targets.speclib.parquet`. Repeat `--fasta` to combine inputs. The command refuses to overwrite a file or directory. `--dry-run` counts target candidates before model filters and decoy pairing.
 
-- The default digest uses trypsin, zero missed cleavages, length 7–50, charges 2 and 3 and no automatic modifications. Use `--profile hye` for the frozen three-species selection. The help lists cleavage, modification, neutral mass, precursor charge and m/z options. Supply both charge limits together.
-- The default models are DeepLC, AlphaPeptDeep and IM2Deep with Orbitrap fragment selection. A prediction JSON can apply further peptide and precursor filters. Command-line fragment m/z limits override JSON. The output path comes from `--out-lib`. Use a model-compatible range and supported modifications.
-- RT and MS2 are required. The Parquet footer field `peptide-predictors` records RT scale, model hashes, selection counts and resolved settings. DeepLC is uncalibrated unless supplied with references. IM uses inverse mobility or zero when disabled. Relative intensity is scaled to the retained base peak. Export accepts b/y series with explicit charge or implicit charge one, including supported water and ammonia losses. Unsupported labels stop publication.
-- Protein assignments use the eligible occurrences of each peptidoform. Protein groups list the mapped accessions. No decoys are generated. Each precursor starts with `Flags = 17` followed by `Flags = 1` for its remaining fragments. `Source.Id` is empty. Q-values, scores and quantification exclusions are zero. PTM confidence is one. These are prediction defaults and convey no experimental evidence.
+| Option | Role |
+|---|---|
+| `--profile` | Select a digest, including charges and modifications. The HYE profile uses trypsin, 7–30 residues, fixed carbamidomethyl C, charges 2 and 3, and precursor m/z 390–1010 |
+| `--config` | Supply prediction JSON. Defaults are DeepLC, AlphaPeptDeep and IM2Deep with Orbitrap fragment selection. RT and MS2 are required. Model filters can further reduce the digest |
+| `--format` | Choose `diann` (default), `mumdia` or `pioneer` independently of the digest. For example, `--profile mumdia` selects digestion settings and leaves the output format unchanged |
+| `--out-lib` | Set a new file for DIA-NN or a new directory for MuMDIA or Pioneer |
+
+The default digest without a profile uses trypsin, zero missed cleavages, length 7–50, charges 2 and 3 and no automatic modifications. Use the help for charge, neutral mass, peptide length, modification and m/z limits. Supply both charge limits together. Choose a digest compatible with the models. Command-line fragment m/z limits override JSON.
+
+The producer keeps ProForma ions and eligible protein origins. Each library records the model versions and hashes, settings, counts and RT scale. DeepLC is uncalibrated unless supplied with references. Full paired library assembly holds predicted peaks in memory. Allow space for both targets and decoys, intermediate files and the final library.
+
+### DIA-NN
+
+The 29-column DIA-NN 2.7 Parquet layout uses UniMod labels. Binary `.speclib` is a separate format. The Parquet footer field `peptide-predictors` holds the run metadata. IM is inverse mobility or zero when disabled. Relative intensity is scaled to the retained base peak. Export accepts b/y series with explicit charge or implicit charge one, including supported water and ammonia losses.
+
+DIA-NN generates its own search decoys. The writer emits targets only with `Decoy = 0`, `Flags = 17` for the first retained fragment per precursor and `Flags = 1` for the rest. `Source.Id` is empty. Q-values, scores and quantification exclusions are zero. PTM confidence is one. These are prediction defaults and convey no experimental evidence.
+
+### MuMDIA
+
+```sh
+peptide-predictors library --fasta proteins.fasta --profile hye --format mumdia --out-lib paired
+```
+
+Supply `paired/lib_precursors.parquet` and `paired/lib_fragments.parquet` together. The precursor table is ordered by target m/z. Each decoy retains the target's charge, protein annotations, precursor m/z, RT and optional mobility. The writer marks its protein and peptidoform with `DECOY_` after inference. Fragments have their own m/z and predicted intensities, contiguous candidate IDs and 0.01 Da cardinality bins.
+
+The MuMDIA writer uses C-terminal-preserving reversal with deterministic shuffle retries. Both paired formats avoid I/L-equivalent collisions, move localized modifications with their residues and predict intact b/y spectra with the same model for both members. If a pair cannot be formed or one partner fails fragment selection, the writer drops the entire pair. See `manifest.json` for unpairable targets and filtered pairs. Charges and modification variants share a permutation per stripped sequence.
+
+### Pioneer
+
+```sh
+peptide-predictors library --fasta proteins.fasta --profile hye --format pioneer --out-lib search.poin
+```
+
+Use the CPU image or prepare the [pinned Pioneer project](https://github.com/wolski/Pioneer.jl/tree/cd89324bd14d385fbc7279dab8d732f6ade8c8a8) once while connected. The other formats run without Julia.
+
+```sh
+git clone https://github.com/wolski/Pioneer.jl.git Pioneer.jl-wolski
+git -C Pioneer.jl-wolski checkout --detach cd89324bd14d385fbc7279dab8d732f6ade8c8a8
+export PIONEER_PROJECT="$PWD/Pioneer.jl-wolski"
+julia --startup-file=no --project="$PIONEER_PROJECT" -e 'using Pkg; Pkg.instantiate(); using Pioneer'
+```
+
+Run with Julia 1.12.5 on PATH and keep `PIONEER_PROJECT` set for native use. The CLI calls the fork locally for seeded residue shuffling, partner indexing and native serialization. No Koina connection is required. Search with the same fork and Julia version. The writer reopens both the 5 Da and 10 Da main and presearch indexes through SearchDIA before publication.
+
+Use fully specific digestion. Pioneer's compact representation holds precursor charges up to 7, fragment charges up to 3, ranks up to 31 and positions up to 63. The selected model can have tighter restrictions. The default MS2 model produces fixed intensities. To preserve Altimeter splines, stage the Altimeter and Chronologer packs and use this prediction JSON with `--config`.
+
+```json
+{
+  "predictors": {"rt": {"model": "chronologer"}, "ms2": {"model": "altimeter"}},
+  "fragments": {"ion_types": ["b", "y"], "charges": [1, 2], "top_n": 12, "min_fragments": 4}
+}
+```
+
+The NCE in the instrument settings determines peak selection and ranking. The library stores the original coefficients and shared knot vector, so the search engine can evaluate retained peaks at other energies. A reload check compares the leading peak against Python at three NCE values.

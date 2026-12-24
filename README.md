@@ -18,6 +18,16 @@ peptide-predictors library --fasta proteins.fasta \
 
 Add `--dry-run` to count candidates without inference. Repeat `--fasta` for several inputs. The command accepts a subset of [DIA-NN options](https://github.com/vdemichev/DiaNN#command-line-reference). Prediction and generation are implicit. Use `--config` to select models or `--model-dir` to locate existing weights. See the [Parquet format and selection rules](docs/guide/index.md#spectral-libraries).
 
+Select the output with `--format`. All three forms use the same digestion options and prediction JSON. Supply a new output path each time.
+
+```sh
+peptide-predictors library --fasta proteins.fasta --profile hye --format diann --out-lib targets.speclib.parquet
+peptide-predictors library --fasta proteins.fasta --profile hye --format mumdia --out-lib paired
+peptide-predictors library --fasta proteins.fasta --profile hye --format pioneer --out-lib search.poin
+```
+
+DIA-NN is the default and receives targets only. MuMDIA gets a native precursor and fragment Parquet pair. Pioneer gets a directory with serialized fragments and search indexes. Both native formats include independently predicted decoy spectra. The [CPU image](docs/docker.md) includes Julia and the pinned Pioneer fork. For native installations see the [Pioneer setup and spline example](docs/guide/index.md#pioneer).
+
 ## Local setup
 
 Install a Python 3.12 environment. The initial install uses GitHub and a package index. For a disconnected machine, use the [offline wheel instructions](docs/models.md#install-the-fork-offline).

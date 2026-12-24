@@ -9,6 +9,7 @@ from typing import Any
 
 import polars as pl
 
+from .config import PredictionConfig
 from .core import Peptide
 from .library_fields import fragments, proteins
 
@@ -47,15 +48,28 @@ def paired_inputs(targets: pl.DataFrame, permutations: dict[str, list[int]]) -> 
     )
 
 
+def complete_pairs(ions: pl.DataFrame) -> pl.DataFrame:
+    """Retain whole pairs and order them by exact target m/z, including mass ties."""
+    # The producer recomputes the ion mass in sequence order. A permutation can
+    # differ by a rounding bit. Preserve the target's value before sorting.
+    return (
+        ions.filter(pl.len().over("pair") == 2)
+        .sort("id")
+        .with_columns(pl.col("precursor_mz").first().over("pair"))
+        .sort("precursor_mz", "pair", "decoy")
+    )
+
+
 class PairedWriter(ABC):
     """Native formats carry whole pairs. Never export an unmatched precursor."""
 
-    paired = True
     retain_splines = False
 
-    def validate(self, path: Path) -> None:
-        if path.suffix in {".parquet", ".speclib", ".poin"}:
-            raise ValueError("MuMDIA requires a new output directory")
+    def configure(self, cfg: PredictionConfig) -> None:
+        if set(cfg.fragments.ion_types or []) - {"b", "y"} or cfg.fragments.neutral_losses:
+            raise ValueError("native libraries require intact b/y ions")
+        cfg.fragments.ion_types = cfg.fragments.ion_types or ["b", "y"]
+        cfg.fragments.neutral_losses = []
 
     @abstractmethod
     def permutations(self, sequences: list[str], stage: Path) -> dict[str, list[int]]:
@@ -135,7 +149,7 @@ class PairedWriter(ABC):
         if not ions["rt"].is_finite().fill_null(False).all():
             raise ValueError("invalid or missing RT")
         # A model filter can remove just one partner, e.g. for too few peaks.
-        ions = ions.filter(pl.len().over("pair") == 2).sort("precursor_mz", "pair", "decoy")
+        ions = complete_pairs(ions)
         if not ions.height:
             raise ValueError("no complete pairs after prediction filtering")
         ions = ions.join(

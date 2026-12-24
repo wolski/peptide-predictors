@@ -8,11 +8,14 @@ import sys
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import polars as pl
 import pyarrow.ipc as ipc
 
+from .config import PredictionConfig
 from .library_fields import origins
 from .paired import PairedWriter
+from .torch_models import cubic_basis
 
 
 def _arrow(file: Path, table: pl.DataFrame) -> None:
@@ -40,6 +43,12 @@ def _julia(action: str, stage: Path) -> None:
 
 class Pioneer(PairedWriter):
     retain_splines = True
+
+    def configure(self, cfg: PredictionConfig) -> None:
+        super().configure(cfg)
+        if (cfg.fragments.top_n or 0) > 31 or max(cfg.fragments.charges or [1]) > 3:
+            raise ValueError("Pioneer requires top_n <= 31 and fragment charges <= 3")
+        cfg.fragments.top_n = cfg.fragments.top_n or 31
 
     def validate(self, path: Path) -> None:
         if path.suffix != ".poin":
@@ -171,4 +180,12 @@ class Pioneer(PairedWriter):
         provenance["pairing"] = "Pioneer shuffle, seed 1844, I/L collision checks"
         provenance["pioneer"] = json.loads((stage / "verified.json").read_text())
         if fields:
+            # Cross-check the top peak after Julia deserialization and m/z sorting.
+            energies = np.array([23.0, 30.0, 35.0])
+            knots = np.array([peaks["knots"][0].to_list()] * len(energies))
+            expected = cubic_basis(knots, energies) @ np.array(peaks["coefficients"][0].to_list())
+            actual = provenance["pioneer"].pop("sample_intensities")
+            if not np.allclose(actual, expected, rtol=1e-5, atol=1e-6):
+                raise ValueError("Pioneer spline intensity mismatch after reload")
+            provenance["pioneer"]["checked_nce"] = energies.tolist()
             provenance["normalization"] = "native Altimeter coefficients, ranked at configured NCE"

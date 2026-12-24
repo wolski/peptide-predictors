@@ -60,6 +60,10 @@ def _write(frame: pl.DataFrame, path: Path, *, nullable: bool) -> None:
 
 
 class MuMDIA(PairedWriter):
+    def validate(self, path: Path) -> None:
+        if path.suffix in {".parquet", ".speclib", ".poin"}:
+            raise ValueError("MuMDIA requires a new output directory")
+
     def permutations(self, sequences: list[str], stage: Path) -> dict[str, list[int]]:
         return reverse_decoys(sequences)
 
@@ -95,9 +99,12 @@ class MuMDIA(PairedWriter):
             "candidate_id",
             (pl.col("candidate_id") // 2).cast(pl.UInt32).alias("peptidoform_id"),
             "base_peptide_id",
-            "peptidoform",
+            pl.when("decoy")
+            .then(pl.concat_str(pl.lit("DECOY_"), "peptidoform"))
+            .otherwise(pl.col("peptidoform"))
+            .alias("peptidoform"),
             pl.col("charge").cast(pl.Int32),
-            pl.col("precursor_mz").first().over("pair").cast(pl.Float64),
+            pl.col("precursor_mz").cast(pl.Float64),
             pl.col("rt").first().over("pair").cast(pl.Float32).alias("predicted_irt"),
             pl.when("decoy").then(pl.lit("decoy")).otherwise(pl.lit("target")).alias("label"),
             pl.when("decoy")

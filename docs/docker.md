@@ -2,7 +2,7 @@
 
 [GitHub Actions](https://github.com/wolski/peptide-predictors/actions/workflows/docker.yml) builds and tests the image on separate native x86-64 and ARM64 runners. A successful push to main publishes both variants under a [single public tag](https://github.com/wolski/peptide-predictors/pkgs/container/peptide-predictors). Docker selects the platform. Use the full commit tag or index digest to repeat a run. The `latest` tag moves when CI publishes another build.
 
-The image includes the CLI, Python API, test suite, CPU dependencies, DeepLC and IM2Deep weights. The other 20 model IDs read from the [external model pack](models.md). For the example below the only external file needed for prediction is AlphaPeptDeep's `pretrained_models_v3.zip`. The complete test suite requires all 38 external files, including the two CPU exports for UniSpec and Prosit 2020 HCD.
+The image includes the CLI, Python API, test suite, CPU dependencies, DeepLC and IM2Deep weights, Julia 1.12.5 and the [pinned Pioneer project](https://github.com/wolski/Pioneer.jl/tree/cd89324bd14d385fbc7279dab8d732f6ade8c8a8). The other 20 model IDs read from the [external model pack](models.md). For the example below the only external file needed for prediction is AlphaPeptDeep's `pretrained_models_v3.zip`. The complete test suite requires all 38 external files, including the two CPU exports for UniSpec and Prosit 2020 HCD.
 
 ## Stage the image and files
 
@@ -34,6 +34,15 @@ Both CLIs share a single Python 3.12 environment. For a complete target library,
 docker run "${options[@]}" -v "$work:/work" "$id" library --fasta proteins.fasta \
   --cut 'K*,R*,!*P' --missed-cleavages 1 --fixed-mod 'UniMod:4,57.021464,C' \
   --min-pr-charge 2 --max-pr-charge 3 --out-lib targets.speclib.parquet
+```
+
+For paired native libraries, choose a directory. The [format guide](guide/index.md#spectral-libraries) describes the decoy rules and optional Altimeter settings.
+
+```bash
+docker run "${options[@]}" -v "$work:/work" "$id" library --fasta proteins.fasta \
+  --profile hye --format mumdia --out-lib paired
+docker run "${options[@]}" -v "$work:/work" "$id" library --fasta proteins.fasta \
+  --profile hye --format pioneer --out-lib search.poin
 ```
 
 To keep all intermediates, use the separate commands below. Each workflow needs fresh output paths.

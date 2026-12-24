@@ -170,7 +170,10 @@ def test_mumdia_pairs(tmp_path):
     assert min(peaks["cardinality"].to_pylist()) >= 1
     rows = ions.to_pylist()
     assert {r["peptidoform"] for r in rows[::2]} == {"AAAAC[Carbamidomethyl]LDK", "WGDIEFPPPFGR"}
-    assert {r["peptidoform"] for r in rows[1::2]} == {"DLC[Carbamidomethyl]AAAAK", "GFPPPFEIDGWR"}
+    assert {r["peptidoform"] for r in rows[1::2]} == {
+        "DECOY_DLC[Carbamidomethyl]AAAAK",
+        "DECOY_GFPPPFEIDGWR",
+    }
     for target, decoy in zip(rows[::2], rows[1::2], strict=True):
         assert (target["label"], decoy["label"]) == ("target", "decoy")
         for key in [
@@ -201,6 +204,8 @@ def test_pioneer_indexes(tmp_path, model):
     assert report["pioneer"]["index_widths_da"] == [5, 10]
     assert report["pioneer"]["splines"] == (model == "altimeter")
     assert (directory / "spline_knots.jls").exists() == (model == "altimeter")
+    if model == "altimeter":
+        assert report["pioneer"]["checked_nce"] == [23, 30, 35]
     desc = json.loads((directory / "fragment_indices.json").read_text())
     for item in desc["indexes"]:
         for name in ("main", "presearch"):
