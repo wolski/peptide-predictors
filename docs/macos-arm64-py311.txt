@@ -55,7 +55,7 @@ opt-einsum==3.4.0
 optree==0.20.0
 packaging==26.4
 pandas==2.3.3
-peptdeep==1.5.1
+peptdeep==1.5.2.dev0
 pillow==13.0.0
 pluggy==1.7.0
 propcache==0.5.4

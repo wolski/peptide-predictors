@@ -1,4 +1,4 @@
-"""The AlphaPeptDeep extra uses NumPy 1.x. Exercise it in its own environment."""
+"""Compare AlphaPeptDeep predictions to the pinned fork on mixed peptide lengths."""
 
 import os
 
@@ -47,9 +47,12 @@ def native(kind, cls):
     path, _ = verify("alphapeptdeep")
     model.load(str(path), model_path_in_zip=f"generic/{kind}.pth")
     if kind == "ms2":
-        return frame, [
+        separate = [
             model.predict(frame.iloc[[i]].copy().reset_index(drop=True)) for i in range(len(frame))
         ]
+        mixed = model.predict(frame.copy())
+        np.testing.assert_allclose(mixed, pd.concat(separate), atol=1e-6, rtol=1e-5)
+        return frame, separate
     result = model.predict(frame)
     return frame, result
 
@@ -69,7 +72,8 @@ def test_alpha_im():
 
     _, df = native("ccs", AlphaCCSModel)
     expected = ccs_to_mobility_pred_df(df)
-    out = predict_im(precursors(), model="alphapeptdeep")
+    out = predict_im(precursors(), model="alphapeptdeep", batch_size=2)
+    assert out["id"].equals(precursors()["id"])
     np.testing.assert_allclose(out["ccs"], expected.ccs_pred, rtol=1e-6)
     np.testing.assert_allclose(out["predicted_im"], expected.mobility_pred, rtol=1e-6)
 
@@ -79,7 +83,7 @@ def test_alpha_ms2():
 
     data = precursors()
     _, peaks = native("ms2", pDeepModel)
-    out = predict_ms2(data, model="alphapeptdeep")
+    out = predict_ms2(data, model="alphapeptdeep", batch_size=2)
     expected = []
     for frag, key in zip(peaks, [97, 18, 20], strict=True):
         for ion in "by":

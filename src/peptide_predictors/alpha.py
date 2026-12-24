@@ -17,14 +17,13 @@ def _data(peptides, rows):
 
     names = {4: "Carbamidomethyl", 35: "Oxidation", 21: "Phospho", 1: "Acetyl"}
     data = []
-    for i, (p, r) in enumerate(zip(peptides, rows, strict=True)):
+    for p, r in zip(peptides, rows, strict=True):
         mods = {j + 1: f"{names[m]}@{p.sequence[j]}" for j, m in p.mods.items()}
         if p.nterm:
             mods[0] = "Acetyl@Any_N-term"
         data.append(
             {
                 **r,
-                "idx": i,
                 "sequence": p.sequence,
                 "nAA": len(p.sequence),
                 "mods": ";".join(mods.values()),
@@ -36,6 +35,7 @@ def _data(peptides, rows):
 
 class AlphaRT:
     name = "alphapeptdeep"
+    sort_by_length_above = 0
     fields = ()
     metadata: ClassVar[dict] = {"scale": "AlphaPeptDeep normalized RT"}
     kind = "rt"
@@ -60,7 +60,7 @@ class AlphaRT:
         yield model.predict
 
     def predict(self, infer, peptides, rows, ids):
-        df = infer(_data(peptides, rows)).sort_values("idx")
+        df = infer(_data(peptides, rows))
         values = df["rt_pred"].to_numpy()
         if not np.isfinite(values).all():
             raise ValueError("invalid AlphaPeptDeep RT")
@@ -89,7 +89,7 @@ class AlphaIM(AlphaRT):
     def predict(self, infer, peptides, rows, ids):
         from peptdeep.model.ccs import ccs_to_mobility_pred_df
 
-        df = ccs_to_mobility_pred_df(infer(_data(peptides, rows))).sort_values("idx")
+        df = ccs_to_mobility_pred_df(infer(_data(peptides, rows)))
         values = df[["ccs_pred", "mobility_pred"]].to_numpy()
         if not (np.isfinite(values) & (values > 0)).all():
             raise ValueError("invalid AlphaPeptDeep mobility prediction")
@@ -125,11 +125,8 @@ class AlphaMS2(AlphaRT):
         return pDeepModel(device="cpu")
 
     def predict(self, infer, peptides, rows, ids):
-        # peptdeep 1.5.1 writes unsorted batches into a detached copy of the
-        # fragment matrix. Its ordered path writes to the returned frame.
-        df = _data(peptides, rows).sort_values("nAA", kind="stable").reset_index(drop=True)
+        df = _data(peptides, rows)
         peaks = infer(df)
-        df = df.sort_values("idx")
         n = max(len(p.sequence) for p in peptides) - 1
         y = np.zeros((len(rows), 2, 2, n), np.float32)
         valid = np.zeros(y.shape, bool)

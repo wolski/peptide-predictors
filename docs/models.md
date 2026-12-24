@@ -27,7 +27,7 @@ The [registry](../src/peptide_predictors/weights.json) has 22 identifiers for 19
 | Prosit 2025 PTM2 | [MS2](https://zenodo.org/records/15389237) and [iRT](https://zenodo.org/records/15389155) | Execution on unmodified and oxidized peptides. Private modification 9990 is rejected because its mass is unverified |
 | Prosit 2026 MetaMorpheus PTM | [Smith Lab weights](https://zenodo.org/records/25064622) | Matched three synthetic network checks including a phosphopeptide and a 35-residue peptide. Checked the trained weights for execution and annotations |
 | MS²PIP 4.2.0 | [HCD2021](https://zenodo.org/records/13270668) | Native spectrum comparison, ion order, masses and inverse log transform. Only singly charged b and y ions. Fixed model settings give null NCE |
-| AlphaPeptDeep 1.5.1 | [Generic v3 archive](https://github.com/MannLabs/alphapeptdeep/releases/tag/pre-trained-models) | RT, CCS, inverse mobility and b/y ions at charges 1 and 2 compared to native models. Neutral-loss channels are omitted |
+| AlphaPeptDeep [wolski/bea6263](https://github.com/wolski/alphapeptdeep/commit/bea6263dd61ea7724e95a586f16424dea7cb0855) | [Generic v3 archive](https://github.com/MannLabs/alphapeptdeep/releases/tag/pre-trained-models) | RT, CCS, inverse mobility and b/y ions at charges 1 and 2 compared to native models. Neutral-loss channels are omitted |
 
 The verification command checks the model bytes. The validation label describes a separate comparison. Execution checks establish that the package can run on these inputs. They provide no measure of identification accuracy or coverage. No study data were used.
 
@@ -43,13 +43,42 @@ The [published iRT test](../tests/test_ptm.py) for the shared 2024 and 22-PTM ar
 
 The MetaMorpheus adapter reads the original TorchSharp tensor file with Python. The architecture, padding and normalization follow Smith Lab's [mzLib network](https://github.com/smith-chem-wisc/mzLib/blob/master/mzLib/PredictionClients/LocalModels/PrositNetwork.cs) and [model](https://github.com/smith-chem-wisc/mzLib/blob/master/mzLib/PredictionClients/LocalModels/Prosit2026MetaMorpheusPTM.cs). See the upstream [licence](https://github.com/smith-chem-wisc/mzLib/blob/master/LICENSE) and [test cases](https://github.com/smith-chem-wisc/mzLib/blob/master/mzLib/Test/LocalModelTests/Prosit2026MetaMorpheusPTMTests.cs). Our adapter computes fragment m/z separately and supports one registered modification per site. Combined labels on a single residue are outside this input contract. Credit the [Prosit authors](https://doi.org/10.1038/s41592-019-0426-7), [Gabriel et al.](https://doi.org/10.1101/2025.11.07.687302) and Smith Lab.
 
-In AlphaPeptDeep 1.5.1, the unsorted MS2 branch writes fragment intensities to a detached array. For mixed peptide lengths this produced only zeros. The adapter uses the ordered path, then restores input order. The [regression test](../tests/test_alpha.py) compares each peptide against a separate native call and checks for nonzero intensity. The external package is unchanged.
+The pinned AlphaPeptDeep fork fixes the [lost MS2 intensities for unsorted precursors](https://github.com/MannLabs/alphapeptdeep/pull/293) in 1.5.1. The [regression test](../tests/test_alpha.py) checks a mixed native call against individual peptides as well as the globally sorted adapter. The model archive and its digest are unchanged.
+
+## Length sorting
+
+The [shared runner](../src/peptide_predictors/core.py) validates in input order, then sorts by the length of each parsed sequence before slicing batches. AlphaPeptDeep RT, IM and MS2 and MS²PIP HCD2021 use this policy for any length. Prosit 2026 MetaMorpheus opts in only when at least one peptide exceeds 30 residues. Other models retain their original batching. An already ordered request bypasses both permutations. Stable sorting keeps equal lengths in input order. The output permutation uses each ID's original position so it preserves variable peak counts, ion order and the original ID type.
+
+The [original benchmark](../benchmarks/README.md) used a common cohort of 7–30 residues. All those peptides fit the shortest Prosit 2026 padding group. A separate offline check replaced 22 of the 1,024 precursors with the longer public tutorial examples, including four over 40 residues. Global sorting reduced local model evaluations from 19 to 10. It saved a median 6.1% across six paired end-to-end runs and 7.9% across six further input shuffles. The maximum change in intensity was below 0.000002 and all values passed the benchmark tolerance. The [boundary tests](../tests/test_length_order.py) include modified sequences of 30 and 31 residues.
+
+## Install the fork offline
+
+The `alpha` extra pins the full Git commit. To install without a GitHub connection, build its wheel from the existing sibling checkout and supply that local wheel to uv. The following commands run from the predictor repository with Python 3.11, a populated uv cache and the pinned Git object already present. If the two wheels have been transferred into `dist`, skip the export and build commands.
+
+```sh
+stage=$(mktemp -d)
+git -C ../alphapeptdeep archive bea6263dd61ea7724e95a586f16424dea7cb0855 | tar -xf - -C "$stage"
+uv build --offline --wheel --python 3.11 --out-dir "$PWD/dist" "$stage"
+uv build --offline --wheel --python 3.11 .
+
+override=$(mktemp)
+printf 'peptdeep @ file://%s/dist/peptdeep-1.5.2.dev0-py3-none-any.whl\n' "$PWD" > "$override"
+uv venv --offline --python 3.11 .venv-full
+uv pip install --offline --python .venv-full/bin/python --overrides "$override" \
+    -c docs/macos-arm64-py311.txt \
+    'dist/peptide_predictors-0.1.0.dev2-py3-none-any.whl[torch,prosit,compomics,ms2pip,alpha,test]'
+uv pip check --offline --python .venv-full/bin/python
+```
+
+The fork wheel identifies itself as `peptdeep==1.5.2.dev0`. The release number alone cannot identify the patch. Use the wheel built from the pinned commit. Keep the external model pack available separately as described in the [setup instructions](../README.md#local-setup).
 
 ## Offline Mac check
 
-**55 passed, one strict expected failure, no other failures.** The installed 0.1.0.dev1 wheel ran all 56 tests in 155.33 seconds on macOS 27.2.1. The two absolute iRT errors were 0.0000152587890625 and 0.0000019073486328125. Four warnings concerned the deprecated TorchScript loader and one concerned optional mzMLb compression. The test did not read or write mzMLb data.
+**65 passed, one strict expected failure, no other failures.** The installed 0.1.0.dev2 wheel ran all 66 tests in 172.31 seconds on macOS 27.2.1. The shared 2024 and 22-PTM iRT checkpoint still misses the published absolute tolerance. Four warnings concerned the deprecated TorchScript loader and one concerned optional mzMLb compression. All 14 unit tests from the pinned AlphaPeptDeep fork passed against its installed wheel.
 
-The test machine was an Apple M4 Pro running native arm64 Python 3.11.14. The [dependency snapshot](macos-arm64-py311.txt) includes NumPy 1.26.4, PyArrow 25.0.1, PyTorch 2.14.0, TensorFlow 2.20.0 and ml-dtypes 0.5.4. Those versions allow all adapters to run in a single environment. Setup acquired dependencies and original weights first. We built and installed the wheel from a populated uv cache with networking denied, verified the installed module path and observed EPERM on a loopback connection. Tests used a fresh home and ran from outside the source tree. A second offline installation copied the external pack from a local source into an empty directory and verified all 22 registry entries. This does not test downloading each archive on a clean machine.
+The test machine was an Apple M4 Pro running native arm64 Python 3.11.14. The [dependency snapshot](macos-arm64-py311.txt) includes NumPy 1.26.4, PyArrow 25.0.1, PyTorch 2.14.0, TensorFlow 2.20.0 and ml-dtypes 0.5.4. We built both wheels and installed them into a clean environment using a populated uv cache with networking denied. A loopback check returned EPERM. The tests ran outside the source tree with a fresh home directory. All 22 local model entries passed weight verification.
+
+Six comparisons on 1,024 public precursors checked the installed implementation with global sorting enabled and disabled. The tests used chunked Arrow inputs with nonsequential Unicode string or unsigned 64-bit IDs. MS²PIP and short-peptide Prosit 2026 matched exactly. AlphaPeptDeep RT, IM and MS2 and the extended Prosit 2026 cohort matched within 10⁻⁶ absolute plus 10⁻⁵ relative tolerance. IDs, annotations, m/z and precursor order matched exactly. The Parquet CLI also preserved input order for AlphaPeptDeep MS2 across two batches.
 
 With the wheel installed, use the following commands from the repository. Set PY to the installed interpreter if it is elsewhere. The macOS sandbox is scoped to each command.
 

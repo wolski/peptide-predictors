@@ -6,7 +6,7 @@ Tested on Apple Silicon with Python 3.11. FASTA digestion, library assembly, sea
 
 ## Local setup
 
-For the full development environment on Apple Silicon, install the tested Python package versions from the [environment snapshot](docs/macos-arm64-py311.txt). The install step can use a package index. Add `--offline` to use a populated uv cache. For a smaller installation, select only the extras you need from the table below.
+For the full development environment on Apple Silicon, install the tested Python package versions from the [environment snapshot](docs/macos-arm64-py311.txt). The `alpha` extra pins [wolski/alphapeptdeep at bea6263](https://github.com/wolski/alphapeptdeep/commit/bea6263dd61ea7724e95a586f16424dea7cb0855). The following installation can use GitHub and a package index. For a disconnected machine, use the [offline wheel instructions](docs/models.md#install-the-fork-offline). For a smaller installation, select only the extras you need from the table below.
 
 ```sh
 uv venv --python 3.11
@@ -62,6 +62,8 @@ For calibrated DeepLC RT in minutes, provide a separate Arrow table of reference
 
 Supply unique, nonempty string or integer IDs in `id` and uppercase `peptidoform` strings with explicit UniMod tags such as `M[UNIMOD:35]`. Batches default to 128 peptides. Both interfaces validate every row before loading weights. The full input and output remain in memory. The CLI refuses to overwrite output.
 
+AlphaPeptDeep and MS²PIP sort the entire request by residue count before batching. Prosit 2026 MetaMorpheus does so only if at least one peptide exceeds 30 residues. Modification tags do not count toward peptide length. Both interfaces restore the original input order and preserve the fragment order within each precursor. Changing batch composition can introduce small floating-point differences.
+
 | Identifier | Tasks | Extra | Inputs beyond ID and peptidoform |
 |---|---|---|---|
 | `deeplc` | RT | compomics | 2–60 residues |
@@ -81,6 +83,6 @@ Output tables keep the input ID type. RT adds `rt` with its scale in schema meta
 
 ## Tests
 
-The [offline length-sorting benchmark](benchmarks/README.md) compares end-to-end prediction times and output agreement across all 25 model and task combinations on an Apple M4 Pro.
+The [offline length-sorting benchmark](benchmarks/README.md) compares end-to-end prediction times and output agreement across all 25 model and task combinations on an Apple M4 Pro. Its shared cohort covers lengths 7–30. The [long-peptide check](docs/models.md#length-sorting) also exercises the 40- and 50-residue padding groups in Prosit 2026.
 
 Run `.venv/bin/python -m pytest -m 'not models'` for input and registry checks. For the full suite, use the [offline Mac procedure](docs/models.md#offline-mac-check). The shared Prosit 2024 and 22-PTM iRT checkpoint has one explicit expected failure against the original 10⁻⁶ threshold. Altimeter computes each immonium mass independently of earlier annotations, which changes 51 values in the public fixture.

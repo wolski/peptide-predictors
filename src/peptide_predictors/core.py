@@ -9,6 +9,7 @@ from dataclasses import dataclass
 
 import numpy as np
 import pyarrow as pa
+import pyarrow.compute as pc
 
 from .registry import MODELS, verify
 
@@ -60,6 +61,16 @@ def check_nce(value, low=0, high=100):
         raise ValueError(f"nce must be finite and strictly between {low} and {high}")
 
 
+def _length_order(adapter, peptides):
+    threshold = getattr(adapter, "sort_by_length_above", None)
+    if threshold is None:
+        return None
+    lengths = np.fromiter((len(p.sequence) for p in peptides), dtype=np.intp, count=len(peptides))
+    if lengths.max() <= threshold or np.all(lengths[:-1] <= lengths[1:]):
+        return None
+    return np.argsort(lengths, kind="stable")
+
+
 def run(table, adapter, model_dir, batch_size):
     """Validate the complete request before opening weights or loading a runtime."""
     if not isinstance(table, pa.Table):
@@ -98,6 +109,12 @@ def run(table, adapter, model_dir, batch_size):
         raise ValueError("\n".join(errors))
 
     path, members = verify(adapter.name, model_dir)
+    order = _length_order(adapter, peptides)
+    if order is not None:
+        peptides = [peptides[i] for i in order]
+        rows = [rows[i] for i in order]
+        ids = ids.take(order)
+
     results = []
     with adapter.open(path) as infer:
         for i in range(0, len(rows), batch_size):
@@ -113,7 +130,12 @@ def run(table, adapter, model_dir, batch_size):
         "weights": json.dumps(members, sort_keys=True),
         **adapter.metadata,
     }
-    return pa.concat_tables(results).replace_schema_metadata(info)
+    output = pa.concat_tables(results)
+    if order is not None:
+        # Spectra have variable numbers of peaks. Keep their order within each precursor.
+        positions = pc.index_in(output["id"], value_set=table["id"])
+        output = output.take(np.argsort(positions.to_numpy(), kind="stable"))
+    return output.replace_schema_metadata(info)
 
 
 def spectrum(ids, rows, annotation, mz, intensity, valid):

@@ -128,3 +128,8 @@ def test_metamorpheus_network():
     assert result["annotation"].equals(output["annotation"])
     assert result["id"].equals(output["id"])
     assert np.isfinite(result["intensity"]).all()
+
+    mixed = predict_ms2(t.take([2, 0, 1]), model="prosit-2026-metamorpheus", batch_size=2)
+    expected = pa.concat_tables([result.filter(result["id"].to_numpy() == i) for i in (3, 1, 2)])
+    assert mixed.drop(["intensity"]).equals(expected.drop(["intensity"]), check_metadata=True)
+    np.testing.assert_allclose(mixed["intensity"], expected["intensity"], rtol=1e-5, atol=1e-6)

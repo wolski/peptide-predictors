@@ -12,6 +12,7 @@ from .ptm import SHIFTS
 
 class MS2PIP:
     name = "ms2pip-hcd2021"
+    sort_by_length_above = 0
     fields = ("charge",)
     metadata: ClassVar[dict] = {
         "normalization": "linear max(0, 2**log2_intensity - 0.001)",

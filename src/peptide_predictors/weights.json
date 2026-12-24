@@ -345,7 +345,7 @@
       "ms2",
       "im"
     ],
-    "version": "1.5.1/v3",
+    "version": "1.5.2.dev0+wolski.bea6263/v3",
     "source": "https://github.com/MannLabs/alphapeptdeep/releases/tag/pre-trained-models",
     "license": "See upstream model terms",
     "artifact": "pretrained_models_v3.zip",

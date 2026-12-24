@@ -93,6 +93,7 @@ def _load(path):
 
 class MetaMorpheus:
     name = "prosit-2026-metamorpheus"
+    sort_by_length_above = 30
     fields = ("charge", "nce", "fragmentation")
     metadata: ClassVar[dict] = {
         "normalization": "base peak after charge and length masking",

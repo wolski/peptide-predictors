@@ -18,6 +18,7 @@ def test_hcd2021():
     data = pa.table({"id": ["j", "i", "h"], "peptidoform": seqs, "charge": [2] * 3})
     out = predict_ms2(data, model="ms2pip-hcd2021", batch_size=2)
     assert out["nce"].null_count == len(out)
+    assert out["id"].to_pylist() == ["j"] * 14 + ["i"] * 22 + ["h"] * 16
     path, _ = verify("ms2pip-hcd2021")
     psms = PSMList(
         psm_list=[PSM(peptidoform=f"{seq}/2", spectrum_id=str(i)) for i, seq in enumerate(seqs)]
