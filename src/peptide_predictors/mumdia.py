@@ -79,6 +79,23 @@ def _write(frame: pl.DataFrame, path: Path, *, nullable: bool) -> None:
             writer.write_table(chunk.to_arrow().cast(schema))
 
 
+def _cardinality(peaks: pl.DataFrame) -> pl.Series:
+    """MuMDIA counts distinct target precursors per bin, also for decoy lookups."""
+    bins = (
+        np.rint(peaks["Product.Mz"].to_numpy().astype(np.float32) * np.float32(100))
+        .clip(0, 999999)
+        .astype(np.int32)
+    )
+    candidate = pl.col("candidate_id")
+    return peaks.select(
+        candidate.filter(candidate % 2 == 0)
+        .n_unique()
+        .over(pl.Series("bin", bins))
+        .cast(pl.Int32)
+        .alias("cardinality")
+    ).to_series()
+
+
 class MuMDIA(PairedWriter):
     def validate(self, path: Path) -> None:
         if path.suffix in {".parquet", ".speclib", ".poin"}:
@@ -137,12 +154,6 @@ class MuMDIA(PairedWriter):
             pl.col("Protein.Names").alias("protein_names"),
             pl.col("Genes").alias("genes"),
         )
-        # Match the importer's single precision 0.01 Da bins on the final population.
-        bins = (
-            np.rint(peaks["Product.Mz"].to_numpy().astype(np.float32) * np.float32(100))
-            .clip(0, 999999)
-            .astype(np.int32)
-        )
         charge = pl.col("Fragment.Charge")
         fragments = peaks.select(
             "candidate_id",
@@ -156,7 +167,7 @@ class MuMDIA(PairedWriter):
             pl.col("Fragment.Type").alias("ion_type"),
             pl.col("Fragment.Series.Number").cast(pl.Int32).alias("ordinal"),
             charge.cast(pl.Int32).alias("frag_charge"),
-            pl.Series("cardinality", np.bincount(bins)[bins], dtype=pl.Int32),
+            _cardinality(peaks),
         )
         _write(precursors, target / "lib_precursors.parquet", nullable=True)
         _write(fragments, target / "lib_fragments.parquet", nullable=False)

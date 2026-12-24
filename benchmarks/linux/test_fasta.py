@@ -167,8 +167,11 @@ def test_mumdia_pairs(tmp_path):
     ]
     assert not any(field.nullable for field in peaks.schema)
     assert not any(c.null_count for c in ions.columns)
-    assert min(peaks["cardinality"].to_pylist()) >= 1
     rows = ions.to_pylist()
+    bins = np.rint(peaks["mz"].to_numpy().astype(np.float32) * np.float32(100))
+    ids = peaks["candidate_id"].to_numpy()
+    for key, count in zip(bins, peaks["cardinality"].to_pylist(), strict=True):
+        assert count == len({i for i in ids[bins == key] if rows[i]["label"] == "target"})
     assert {r["peptidoform"] for r in rows[::2]} == {"AAAAC[Carbamidomethyl]LDK", "WGDIEFPPPFGR"}
     assert {r["peptidoform"] for r in rows[1::2]} == {
         "DECOY_DLC[Carbamidomethyl]AAAAK",
@@ -201,6 +204,7 @@ def test_pioneer_indexes(tmp_path, model):
         "fragments": {"ion_types": ["b", "y"], "charges": [1, 2], "top_n": 12, "min_fragments": 2},
     }
     directory, report = _native(tmp_path, "pioneer", settings)
+    assert report["mobility"] == "absent"
     assert report["pioneer"]["index_widths_da"] == [5, 10]
     assert report["pioneer"]["splines"] == (model == "altimeter")
     assert (directory / "spline_knots.jls").exists() == (model == "altimeter")

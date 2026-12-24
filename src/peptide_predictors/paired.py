@@ -146,6 +146,8 @@ class PairedWriter(ABC):
                 .all()
             ).item():
                 raise ValueError("invalid or missing mobility")
+        else:
+            provenance["mobility"] = "absent"
         if not ions["rt"].is_finite().fill_null(False).all():
             raise ValueError("invalid or missing RT")
         # A model filter can remove just one partner, e.g. for too few peaks.

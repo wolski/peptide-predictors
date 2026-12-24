@@ -144,3 +144,17 @@ def test_pair_order_and_missing_partner():
     result = complete_pairs(rows)
     assert result["id"].to_list() == [4, 5, 8, 9, 0, 1]
     assert result["precursor_mz"].to_list() == [400.0] * 4 + [410.0] * 2
+
+
+def test_mumdia_counts_distinct_targets_per_bin():
+    import polars as pl
+
+    from peptide_predictors.mumdia import _cardinality
+
+    peaks = pl.DataFrame(
+        {
+            "candidate_id": [0, 0, 0, 1, 1, 2, 3],
+            "Product.Mz": [100.001, 100.002, 199.999, 100.0, 204.0, 100.003, 200.0],
+        }
+    )
+    assert _cardinality(peaks).to_list() == [2, 2, 1, 2, 0, 2, 1]

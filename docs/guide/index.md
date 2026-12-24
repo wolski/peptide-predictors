@@ -103,7 +103,7 @@ DIA-NN generates its own search decoys. The writer emits targets only with `Deco
 peptide-predictors library --fasta proteins.fasta --profile hye --format mumdia --out-lib paired
 ```
 
-Supply `paired/lib_precursors.parquet` and `paired/lib_fragments.parquet` together. The precursor table is ordered by target m/z. Each decoy retains the target's charge, protein annotations, precursor m/z, RT and optional mobility. The writer marks its protein and peptidoform with `DECOY_` after inference. Fragments have their own m/z and predicted intensities, contiguous candidate IDs and 0.01 Da cardinality bins.
+Supply `paired/lib_precursors.parquet` and `paired/lib_fragments.parquet` together. The precursor table is ordered by target m/z. Each decoy retains the target's charge, protein annotations, precursor m/z, RT and optional mobility. The writer marks its protein and peptidoform with `DECOY_` after inference. Fragments have their own m/z and predicted intensities. Cardinality counts distinct target precursors per 0.01 Da bin, so a bin containing only decoys has cardinality zero.
 
 The MuMDIA writer uses C-terminal-preserving reversal with deterministic shuffle retries. Both paired formats avoid I/L-equivalent collisions, move localized modifications with their residues and predict intact b/y spectra with the same model for both members. If a pair cannot be formed or one partner fails fragment selection, the writer drops the entire pair. See `manifest.json` for unpairable targets and filtered pairs. Charges and modification variants share a permutation per stripped sequence.
 
