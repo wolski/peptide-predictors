@@ -12,6 +12,8 @@
 
 Choose the `torch` extra for the first three models and `prosit` for the TensorFlow graphs. The CPU exports have different checksums from the original GPU artifacts. Check the terms and credits for each linked model before distributing weights. No model weights are included in the source repository.
 
+On Linux ARM64, UniSpec runs with oneDNN disabled during the forward call. On an Ampere CPU the default backend reproduced all 9,915 annotations and masses but missed the absolute intensity tolerance of 10⁻⁶ for one peak. With oneDNN disabled the maximum error fell from 1.073 × 10⁻⁶ to 5.364 × 10⁻⁷. The adapter serializes these calls and restores the previous PyTorch setting. The flag is process-wide, so use separate processes to isolate other concurrent PyTorch work.
+
 ## Extended model pack
 
 The [registry](../src/peptide_predictors/weights.json) has 22 identifiers for 19 distinct weight sets. This is 13 choices for MS2, nine for retention, two for mobility and one for splines. Several models handle more than one task. The external pack has 38 files totalling 1,475,314,022 bytes. DeepLC and IM2Deep each supply a further file through the installed package. Only the registered file hashes are accepted.

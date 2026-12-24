@@ -1,5 +1,8 @@
+import platform
+import sys
 from collections import defaultdict
 from contextlib import contextmanager
+from threading import Lock
 from typing import ClassVar
 
 import numpy as np
@@ -58,6 +61,9 @@ class Chronologer(TorchCPU):
         return pa.table({"id": ids, "rt": values})
 
 
+_UNISPEC_BACKEND_LOCK = Lock()
+
+
 class UniSpec(TorchCPU):
     peak_limit: int | None = 200
     name = "unispec"
@@ -95,7 +101,16 @@ class UniSpec(TorchCPU):
             ev = NCE2eV(r["nce"], mz, z, r["instrument"])
             info.append((p.sequence, mods, z, ev, r["nce"]))
         features = np.stack([self.math.inptsr(item) for item in info])
-        raw = infer(features).numpy().copy()
+        if sys.platform == "linux" and platform.machine() in {"aarch64", "arm64"}:
+            import torch
+
+            # On Ampere oneDNN misses the public 1e-6 intensity tolerance. Its
+            # flag is process-wide, so concurrent UniSpec calls must not overlap.
+            with _UNISPEC_BACKEND_LOCK, torch.backends.mkldnn.flags(enabled=False):
+                scores = infer(features)
+        else:
+            scores = infer(features)
+        raw = scores.numpy().copy()
         if not np.isfinite(raw).all() or (raw.max(axis=1) <= 0).any():
             raise ValueError("invalid UniSpec spectrum")
         mz, y, labels = self.math.ToSpec(raw, info, top=self.peak_limit or raw.shape[1])

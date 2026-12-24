@@ -72,13 +72,17 @@ def test_altimeter(models):
 
 
 def test_unispec(models):
+    import torch
+
     table = inputs(
         data["uni_peptide_sequences"].ravel(),
         charge=data["uni_precursor_charges"].ravel(),
         nce=data["uni_collision_energies"].ravel(),
         instrument=data["uni_instrument_types"].ravel(),
     )
+    original_backend = torch.backends.mkldnn.enabled
     result = predict_ms2(table, model="unispec", model_dir=models)
+    assert torch.backends.mkldnn.enabled == original_backend
     valid = data["uni_intensities"] >= 0
     assert len(result) == 9915
     np.testing.assert_array_equal(result["annotation"], data["uni_annotation"][valid])
