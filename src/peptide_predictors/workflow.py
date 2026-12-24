@@ -227,7 +227,12 @@ def _digest(path: Path) -> str:
 
 
 def predict(
-    source: Path, config: PredictionConfig, *, model_dir: Path | None = None, dry_run: bool = False
+    source: Path,
+    config: PredictionConfig,
+    *,
+    model_dir: Path | None = None,
+    dry_run: bool = False,
+    retain_splines: bool = False,
 ) -> dict[str, Any]:
     """Run all enabled tasks. Dry runs check inputs and weights without opening models."""
     cfg = PredictionConfig.model_validate(config.model_dump())
@@ -249,6 +254,8 @@ def predict(
         for task, name in tasks.items()
     }
     ms2 = adapters.get("ms2")
+    if isinstance(ms2, Altimeter):
+        ms2.retain_splines = retain_splines
     if filtering and isinstance(ms2, (UniSpec, Altimeter)):
         ms2.peak_limit = None
     size = cfg.runtime.batch_size

@@ -205,6 +205,7 @@ class AltimeterSplines(TorchCPU):
 
 
 class Altimeter(AltimeterSplines):
+    retain_splines = False
     fields = ("charge", "nce")
     metadata: ClassVar[dict[str, str]] = {
         "normalization": "native linear spline intensity",
@@ -219,4 +220,11 @@ class Altimeter(AltimeterSplines):
         order, mz, coef, knots = self._fragments(infer, peptides, rows)
         basis = cubic_basis(knots, np.array([r["nce"] for r in rows], dtype=np.float64))
         y = np.einsum("ijk,ik->ij", coef, basis)
-        return spectrum(ids, rows, self.ions.ion_names[order], mz, np.maximum(y, 0), mz > 0)
+        valid = mz > 0
+        peaks = spectrum(ids, rows, self.ions.ion_names[order], mz, np.maximum(y, 0), valid)
+        if self.retain_splines:
+            i = np.nonzero(valid)[0]
+            peaks = peaks.append_column(
+                "coefficients", pa.FixedSizeListArray.from_arrays(coef[valid].ravel(), 4)
+            ).append_column("knots", pa.FixedSizeListArray.from_arrays(knots[i].ravel(), 8))
+        return peaks

@@ -114,3 +114,104 @@ def test_offline_spectral_library(tmp_path):
             )
         else:
             assert all(r["Protein.Ids"] == "P1" and r["Proteotypic"] == 1 for r in group)
+
+
+def _native(tmp_path, dialect, settings=None):
+    fasta = tmp_path / "proteins.fasta"
+    fasta.write_text(
+        ">sp|P1|ONE_HUMAN test GN=ONE\nAAAACLDKWGDIEFPPPFGR\n>sp|P2|TWO_YEAST test GN=TWO\nAAAACLDK\n"
+    )
+    directory = tmp_path / ("native.poin" if dialect == "pioneer" else "mumdia")
+    cmd = [
+        "peptide-predictors",
+        "library",
+        "--format",
+        dialect,
+        "--fasta",
+        fasta,
+        "--out-lib",
+        directory,
+        "--profile",
+        "hye",
+    ]
+    if settings:
+        config = tmp_path / "config.json"
+        config.write_text(json.dumps(settings))
+        cmd.extend(["--config", config])
+    output = json.loads(subprocess.check_output(cmd, cwd=tmp_path))
+    manifest = json.loads((directory / "manifest.json").read_text())
+    assert output == {"out_lib": str(directory), **manifest}
+    assert manifest["format"] == dialect
+    assert manifest["targets"] == manifest["decoys"] == 3
+    assert manifest["precursors"] == 6 and manifest["fragments"] > 0
+    return directory, manifest
+
+
+@pytest.mark.models
+def test_mumdia_pairs(tmp_path):
+    directory, report = _native(tmp_path, "mumdia")
+    ions = pq.read_table(directory / "lib_precursors.parquet")
+    peaks = pq.read_table(directory / "lib_fragments.parquet")
+    assert len(peaks) == report["fragments"]
+    assert ions["candidate_id"].to_pylist() == list(range(6))
+    assert np.all(np.diff(ions["precursor_mz"].to_numpy()) >= 0)
+    assert peaks.schema.names == [
+        "candidate_id",
+        "mz",
+        "predicted_intensity",
+        "name",
+        "ion_type",
+        "ordinal",
+        "frag_charge",
+        "cardinality",
+    ]
+    assert not any(field.nullable for field in peaks.schema)
+    assert not any(c.null_count for c in ions.columns)
+    assert min(peaks["cardinality"].to_pylist()) >= 1
+    rows = ions.to_pylist()
+    assert {r["peptidoform"] for r in rows[::2]} == {"AAAAC[Carbamidomethyl]LDK", "WGDIEFPPPFGR"}
+    assert {r["peptidoform"] for r in rows[1::2]} == {"DLC[Carbamidomethyl]AAAAK", "GFPPPFEIDGWR"}
+    for target, decoy in zip(rows[::2], rows[1::2], strict=True):
+        assert (target["label"], decoy["label"]) == ("target", "decoy")
+        for key in [
+            "peptidoform_id",
+            "base_peptide_id",
+            "charge",
+            "precursor_mz",
+            "predicted_irt",
+            "predicted_im",
+        ]:
+            assert target[key] == decoy[key]
+        patterns = []
+        for ion in (target, decoy):
+            group = [f for f in peaks.to_pylist() if f["candidate_id"] == ion["candidate_id"]]
+            assert len(group) == ion["n_fragments"]
+            patterns.append([p["predicted_intensity"] for p in group])
+        assert patterns[0] != patterns[1]
+
+
+@pytest.mark.models
+@pytest.mark.parametrize("model", ["alphapeptdeep", "altimeter"])
+def test_pioneer_indexes(tmp_path, model):
+    settings = {
+        "predictors": {"rt": {"model": "deeplc"}, "ms2": {"model": model}},
+        "fragments": {"ion_types": ["b", "y"], "charges": [1, 2], "top_n": 12, "min_fragments": 2},
+    }
+    directory, report = _native(tmp_path, "pioneer", settings)
+    assert report["pioneer"]["index_widths_da"] == [5, 10]
+    assert report["pioneer"]["splines"] == (model == "altimeter")
+    assert (directory / "spline_knots.jls").exists() == (model == "altimeter")
+    desc = json.loads((directory / "fragment_indices.json").read_text())
+    for item in desc["indexes"]:
+        for name in ("main", "presearch"):
+            assert (directory / item[name]).stat().st_size > 0
+    import pyarrow.ipc as ipc
+
+    ions = ipc.open_file(str(directory / "precursors_table.arrow")).read_all().to_pylist()
+    assert len(ions) == 6
+    for i, ion in enumerate(ions, 1):
+        partner = ions[ion["partner_precursor_idx"] - 1]
+        assert partner["partner_precursor_idx"] == i
+        assert partner["is_decoy"] != ion["is_decoy"]
+        if "C" in ion["sequence"]:
+            assert ion["structural_mods"] == f"({ion['sequence'].index('C') + 1},C,Unimod:4)"

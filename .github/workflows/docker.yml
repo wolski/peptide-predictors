@@ -44,7 +44,7 @@ jobs:
         run: |
           mkdir "$RUNNER_TEMP/weights" "$RUNNER_TEMP/library"
           docker run --rm --user "$(id -u):$(id -g)" -v "$RUNNER_TEMP/weights:/models" \
-            "$IMAGE:$GITHUB_SHA-$ARCH" models download alphapeptdeep
+            "$IMAGE:$GITHUB_SHA-$ARCH" models download alphapeptdeep altimeter
       - name: Run tests without network access
         run: |
           image="$IMAGE:$GITHUB_SHA-$ARCH"
@@ -62,7 +62,10 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: synthetic-library-${{ matrix.arch }}
-          path: ${{ runner.temp }}/library/fixtures/**/synthetic.speclib.parquet
+          path: |
+            ${{ runner.temp }}/library/fixtures/**/synthetic.speclib.parquet
+            ${{ runner.temp }}/library/fixtures/**/mumdia/**
+            ${{ runner.temp }}/library/fixtures/**/native.poin/**
           if-no-files-found: error
           retention-days: 1
       - name: Publish tested platform image

@@ -11,13 +11,15 @@ from dataclasses import dataclass, fields
 from importlib.metadata import version
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 import pyarrow.parquet as pq
 from cyclopts import Parameter
 
 from .config import PredictionConfig, load_config, preset
-from .diann import write_library
+from .diann import Diann
+from .mumdia import MuMDIA
+from .pioneer import Pioneer
 from .workflow import predict
 
 
@@ -99,6 +101,7 @@ def library(
     *,
     fasta: list[Path],
     out_lib: Path | None = None,
+    format: Literal["diann", "mumdia", "pioneer"] = "diann",
     digestion: Annotated[Digestion, Parameter(name="*")] = Digestion(),
     config: Path | None = None,
     model_dir: Path | None = None,
@@ -108,11 +111,12 @@ def library(
     gen_spec_lib: bool = True,
     dry_run: bool = False,
 ) -> None:
-    """Digest FASTA and predict a DIA-NN 2.7 target spectral library offline.
+    """Digest FASTA and build a DIA-NN, MuMDIA or Pioneer library offline.
 
     Args:
         fasta: Protein FASTA input. Repeat for multiple files.
-        out_lib: New fragment-level .speclib.parquet file.
+        out_lib: New .parquet file for DIA-NN, directory for MuMDIA, or .poin folder for Pioneer.
+        format: Library writer, independent of the digestion profile. Pioneer uses PIONEER_PROJECT.
         config: Prediction JSON. Defaults to Orbitrap fragment settings and Lumos HCD.
         model_dir: Directory of verified external weights.
         min_fr_mz: Override minimum fragment m/z.
@@ -140,8 +144,16 @@ def library(
     if dry_run:
         print(_producer(*args, "--dry-run").strip())
         return
-    if out_lib is None or out_lib.suffix != ".parquet":
-        raise ValueError("--out-lib must name a new .parquet file")
+    if out_lib is None:
+        raise ValueError("--out-lib is required")
+    writer = {"diann": Diann, "mumdia": MuMDIA, "pioneer": Pioneer}[format]()
+    writer.validate(out_lib)
+    if writer.paired:
+        if set(cfg.fragments.ion_types or []) - {"b", "y"} or cfg.fragments.neutral_losses:
+            raise ValueError("native libraries require intact b/y ions")
+        cfg.fragments.ion_types = cfg.fragments.ion_types or ["b", "y"]
+        cfg.fragments.neutral_losses = []
+        cfg = PredictionConfig.model_validate(cfg.model_dump())
     if out_lib.exists() or out_lib.is_symlink():
         raise FileExistsError(f"output already exists: {out_lib}")
     out_lib.parent.mkdir(parents=True, exist_ok=True)
@@ -151,14 +163,17 @@ def library(
         source = json.loads(_producer(*args, "--out", dataset))
         if not source["counts"]["precursors"]:
             raise ValueError("FASTA selection yielded no precursors")
-        projected = stage / "diann.parquet"
-        _producer("convert-precursors", dataset, "--format", "diann", "--out", projected)
+        stats: dict[str, Any] = {"format": format}
+        inputs = writer.prepare(dataset, stage, stats)
+        projected = stage / "projected.parquet"
+        _producer("convert-precursors", inputs, "--format", format, "--out", projected)
         results = stage / "predictions"
         cfg.output.directory = str(results)
         with redirect_stdout(sys.stderr):
-            report = predict(dataset / "precursors.parquet", cfg, model_dir=model_dir)
+            report = predict(inputs, cfg, model_dir=model_dir, retain_splines=writer.retain_splines)
         metadata = pq.read_schema(results / "rt.parquet").metadata or {}
         provenance = {
+            **stats,
             "version": version("peptide-predictors"),
             "protein_fasta_version": version("protein-fasta"),
             "digest": source,
@@ -172,9 +187,21 @@ def library(
             "precursors": report["outputs"]["rt"]["rows"],
             "fragments": report["outputs"]["ms2"]["rows"],
         }
-        pending = stage / "targets.parquet"
-        rows = write_library(dataset, projected, results, pending, provenance)
-        if rows != provenance["fragments"]:
-            raise ValueError("fragment count changed during library export")
-        os.link(pending, out_lib)
+        pending = stage / "output"
+        writer.write(dataset, projected, results, pending, provenance)
+        if pending.is_file():
+            os.link(pending, out_lib)
+        else:
+            # Reserve the final name exclusively. Publish the manifest last.
+            out_lib.mkdir()
+            moved = []
+            try:
+                for item in sorted(pending.iterdir(), key=lambda p: p.name == "manifest.json"):
+                    os.link(item, out_lib / item.name)
+                    moved.append(out_lib / item.name)
+            except OSError:
+                for path in moved:
+                    path.unlink()
+                out_lib.rmdir()
+                raise
     print(json.dumps({"out_lib": str(out_lib), **provenance}, indent=2))
