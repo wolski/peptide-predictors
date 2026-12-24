@@ -101,6 +101,8 @@ def test_offline_spectral_library(tmp_path):
     for key in lib["Precursor.Id"].unique().to_pylist():
         group = [r for r in lib.to_pylist() if r["Precursor.Id"] == key]
         assert 4 <= len(group) <= 12
+        assert [row["Flags"] for row in group] == [17] + [1] * (len(group) - 1)
+        assert all(row["Source.Id"] == "" and row["Decoy"] == 0 for row in group)
         assert max(r["Relative.Intensity"] for r in group) == 1
         assert all(
             r["Fragment.Type"] in ("b", "y") and r["IM"] > 0 and np.isfinite(r["RT"]) for r in group

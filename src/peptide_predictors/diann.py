@@ -143,8 +143,9 @@ def write_library(
             pl.lit(0.0).alias("PG.Q.Value"),
             pl.lit(0.0).alias("Fragment.Score"),
             pl.lit(0).alias("Exclude.From.Quant"),
-            pl.lit(0).alias("Flags"),
-            pl.lit("peptide-predictors").alias("Source.Id"),
+            # First retained fragment gets bits 0 and 4, every other row bit 0.
+            (1 + 16 * pl.col("id").is_first_distinct().cast(pl.Int64)).alias("Flags"),
+            pl.lit("").alias("Source.Id"),
         )
         .select(SCHEMA.names)
     )
