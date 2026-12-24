@@ -48,7 +48,6 @@ class Prosit:
 
 class PrositHCD(Prosit):
     name = "prosit-2020-hcd"
-    artifact = "hcd_cpu.pb"
 
     @staticmethod
     @contextmanager
@@ -72,7 +71,6 @@ class PrositHCD(Prosit):
 
 class PrositTOF(Prosit):
     name = "prosit-2023-timstof"
-    artifact = "prosit_tof"
 
     @staticmethod
     @contextmanager

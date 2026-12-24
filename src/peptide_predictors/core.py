@@ -2,17 +2,16 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 import math
 import re
 from dataclasses import dataclass
-from pathlib import Path
 
 import numpy as np
 import pyarrow as pa
 
-WEIGHTS = json.loads(Path(__file__).with_name("weights.json").read_text(encoding="utf-8"))
+from .registry import MODELS, verify
+
 AA = r"[ACDEFGHIKLMNPQRSTVWY]"
 TOKEN = re.compile(rf"({AA})(?:\[UNIMOD:([1-9][0-9]*)\])?")
 FORM = re.compile(rf"(?:\[UNIMOD:([1-9][0-9]*)\]-)?((?:{TOKEN.pattern})+)")
@@ -61,20 +60,6 @@ def check_nce(value, low=0, high=100):
         raise ValueError(f"nce must be finite and strictly between {low} and {high}")
 
 
-def verify(directory: Path, name: str) -> tuple[Path, dict[str, str]]:
-    members = {k: v for k, v in WEIGHTS.items() if k == name or k.startswith(name + "/")}
-    if not members:
-        raise ValueError(f"unregistered artifact {name}")
-    for filename, digest in members.items():
-        path = directory / filename
-        if not path.is_file():
-            raise FileNotFoundError(f"missing local model file {path}")
-        with path.open("rb") as f:
-            if hashlib.file_digest(f, "sha256").hexdigest() != digest:
-                raise ValueError(f"SHA-256 mismatch for {path}")
-    return directory / name, members
-
-
 def run(table, adapter, model_dir, batch_size):
     """Validate the complete request before opening weights or loading a runtime."""
     if not isinstance(table, pa.Table):
@@ -112,7 +97,7 @@ def run(table, adapter, model_dir, batch_size):
     if errors:
         raise ValueError("\n".join(errors))
 
-    path, members = verify(Path(model_dir), adapter.artifact)
+    path, members = verify(adapter.name, model_dir)
     results = []
     with adapter.open(path) as infer:
         for i in range(0, len(rows), batch_size):
@@ -122,6 +107,9 @@ def run(table, adapter, model_dir, batch_size):
     info = {
         "model": adapter.name,
         "schema_version": "1",
+        "model_version": MODELS[adapter.name]["version"],
+        "source": MODELS[adapter.name]["source"],
+        "validation": MODELS[adapter.name]["validation"],
         "weights": json.dumps(members, sort_keys=True),
         **adapter.metadata,
     }

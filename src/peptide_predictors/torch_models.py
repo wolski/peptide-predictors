@@ -28,7 +28,6 @@ class TorchCPU:
 
 class Chronologer(TorchCPU):
     name = "chronologer"
-    artifact = "Chronologer.pt"
     fields = ()
     metadata: ClassVar[dict[str, str]] = {"scale": "%ACN"}
     mods: ClassVar[set[tuple[str, int]]] = {
@@ -61,7 +60,6 @@ class Chronologer(TorchCPU):
 
 class UniSpec(TorchCPU):
     name = "unispec"
-    artifact = "unispec_cpu.pt"
     fields = ("charge", "nce", "instrument")
     metadata: ClassVar[dict[str, str]] = {
         "normalization": "base peak before top-200 selection and invalid-ion filtering"
@@ -121,7 +119,6 @@ def cubic_basis(knots, x):
 
 class AltimeterSplines(TorchCPU):
     name = "altimeter"
-    artifact = "Altimeter.pt"
     fields = ("charge",)
     metadata: ClassVar[dict[str, str]] = {
         "immonium_mz": "independent composition per annotation",

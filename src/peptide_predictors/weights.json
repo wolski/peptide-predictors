@@ -1,9 +1,393 @@
 {
-  "Altimeter.pt": "610f798ef7dae8d2686a269e2d2cd7693c4ecf202356a0ecb10987f89d2cb567",
-  "Chronologer.pt": "e22f9256ca38d065f7678886005215f7e212ea6a541b391956f1f4d9d27c0167",
-  "hcd_cpu.pb": "91073acfcc1c4991daab95eae67ed33464b1feaee82eba678ba6a0474ae46a41",
-  "prosit_tof/saved_model.pb": "677605fbe7c49c0d51e1655c1bca43171009b731ec7d7a020eb9b5be2fda1bf9",
-  "prosit_tof/variables/variables.data-00000-of-00001": "49b70bda45f04cf9d8523135045f7b03ebf6afdcc6ecf78f50247cbf7c9189cf",
-  "prosit_tof/variables/variables.index": "6653df92ddad67a1ce0a131a206ad35c2b143be6138121fcdbd0affbf9f30f3f",
-  "unispec_cpu.pt": "d494674f238eaf950528b1169252fe4092c1cf906f9a4d88706ceb6f3bea38e4"
+  "chronologer": {
+    "tasks": [
+      "rt"
+    ],
+    "version": "13742304",
+    "source": "https://zenodo.org/records/13742304",
+    "license": "Apache-2.0",
+    "artifact": "Chronologer.pt",
+    "download": "https://zenodo.org/api/records/13742304/files/model.pt.zip/content",
+    "files": {
+      "Chronologer.pt": "e22f9256ca38d065f7678886005215f7e212ea6a541b391956f1f4d9d27c0167"
+    },
+    "extra": "torch",
+    "validation": "reference"
+  },
+  "altimeter": {
+    "tasks": [
+      "ms2",
+      "splines"
+    ],
+    "version": "2024",
+    "source": "https://zenodo.org/records/14894501",
+    "license": "CC-BY-4.0",
+    "artifact": "Altimeter.pt",
+    "download": "https://zenodo.org/api/records/14894501/files/model.pt.zip/content",
+    "files": {
+      "Altimeter.pt": "610f798ef7dae8d2686a269e2d2cd7693c4ecf202356a0ecb10987f89d2cb567"
+    },
+    "extra": "torch",
+    "validation": "reference-with-corrected-immonium-masses"
+  },
+  "unispec": {
+    "tasks": [
+      "ms2"
+    ],
+    "version": "2023-cpu",
+    "source": "https://zenodo.org/records/10391561",
+    "license": "CC-BY-4.0",
+    "artifact": "unispec_cpu.pt",
+    "note": "Local CPU export. The published CUDA archive is incompatible.",
+    "files": {
+      "unispec_cpu.pt": "d494674f238eaf950528b1169252fe4092c1cf906f9a4d88706ceb6f3bea38e4"
+    },
+    "extra": "torch",
+    "validation": "reference"
+  },
+  "prosit-2020-hcd": {
+    "tasks": [
+      "ms2"
+    ],
+    "version": "2020-cpu",
+    "source": "https://zenodo.org/records/7681452",
+    "license": "CC-BY-4.0",
+    "artifact": "hcd_cpu.pb",
+    "note": "Local frozen CPU export. The published cuDNN graph is incompatible.",
+    "files": {
+      "hcd_cpu.pb": "91073acfcc1c4991daab95eae67ed33464b1feaee82eba678ba6a0474ae46a41"
+    },
+    "extra": "prosit",
+    "validation": "reference"
+  },
+  "prosit-2023-timstof": {
+    "tasks": [
+      "ms2"
+    ],
+    "version": "2023",
+    "source": "https://zenodo.org/records/8211811",
+    "license": "CC-BY-4.0",
+    "artifact": "prosit_tof",
+    "download": "https://zenodo.org/api/records/8211811/files/model.savedmodel.zip/content",
+    "files": {
+      "prosit_tof/saved_model.pb": "677605fbe7c49c0d51e1655c1bca43171009b731ec7d7a020eb9b5be2fda1bf9",
+      "prosit_tof/variables/variables.data-00000-of-00001": "49b70bda45f04cf9d8523135045f7b03ebf6afdcc6ecf78f50247cbf7c9189cf",
+      "prosit_tof/variables/variables.index": "6653df92ddad67a1ce0a131a206ad35c2b143be6138121fcdbd0affbf9f30f3f"
+    },
+    "extra": "prosit",
+    "validation": "reference"
+  },
+  "deeplc": {
+    "tasks": [
+      "rt"
+    ],
+    "version": "4.5.1",
+    "source": "https://pypi.org/project/deeplc/4.5.1/",
+    "license": "Apache-2.0",
+    "artifact": "package_data/models/multitask_flexcnn_model.pt",
+    "package": "deeplc",
+    "files": {
+      "package_data/models/multitask_flexcnn_model.pt": "2e131965a3558b5fd17c6f59ff20d817d235e642748234b56f5d873e44bbd31e"
+    },
+    "extra": "compomics",
+    "validation": "native-package"
+  },
+  "im2deep": {
+    "tasks": [
+      "im"
+    ],
+    "version": "2.0.2",
+    "source": "https://pypi.org/project/im2deep/2.0.2/",
+    "license": "Apache-2.0",
+    "artifact": "models/TIMS/IM2DeepUni.ckpt",
+    "package": "im2deep",
+    "files": {
+      "models/TIMS/IM2DeepUni.ckpt": "26453429c98a0f98055ce831a72b07c0c1a129f64f7e4c87d7076e190979b9f2"
+    },
+    "extra": "compomics",
+    "validation": "native-package"
+  },
+  "prosit-2024-ptm": {
+    "tasks": [
+      "ms2"
+    ],
+    "version": "14060540",
+    "source": "https://zenodo.org/records/14060540",
+    "license": "CC-BY-4.0",
+    "artifact": "prosit/ptm",
+    "download": "https://zenodo.org/api/records/14060540/files/model.savedmodel.zip/content",
+    "files": {
+      "prosit/ptm/saved_model.pb": "f82504c73f5a49d205d00636e1b9683bacbb7d61178384436c4ee91845fbe34a",
+      "prosit/ptm/variables/variables.data-00000-of-00001": "340f1f8cfb3214e2deb19844829aca41cf07550d4f05ec9eca5a8ac5544bf247",
+      "prosit/ptm/variables/variables.index": "e571cd9bf250ab0b374d9882c2c91abf4de68fb64e52635680620c7a473af381"
+    },
+    "adapter": "prosit-ptm",
+    "extra": "prosit",
+    "validation": "reference",
+    "encoder": "atom-counts"
+  },
+  "prosit-2024-ptm-irt": {
+    "tasks": [
+      "rt"
+    ],
+    "version": "14060493",
+    "source": "https://zenodo.org/records/14060493",
+    "license": "CC-BY-4.0",
+    "artifact": "prosit/irt",
+    "download": "https://zenodo.org/api/records/14060493/files/model.savedmodel.zip/content",
+    "files": {
+      "prosit/irt/saved_model.pb": "4183ef04ca04c89c07df9dcc8c02b1140ab5846aecd7fe38647ae74e446ff6d2",
+      "prosit/irt/variables/variables.data-00000-of-00001": "924f0b4923e161c04d128a8bcf6a997fc292f5ba084d7db4069d431bc9d5cce6",
+      "prosit/irt/variables/variables.index": "90eac3462f3bb35858338906c72777c667fdd4ad049e83fb0a485e6aa3736448"
+    },
+    "adapter": "prosit-ptm",
+    "extra": "prosit",
+    "validation": "outside-iRT-tolerance",
+    "encoder": "atom-counts",
+    "note": "Experimental. The shared 2024 iRT archive misses the published 1e-6 tolerance on arm64."
+  },
+  "prosit-2025-40ptm": {
+    "tasks": [
+      "ms2"
+    ],
+    "version": "17641485",
+    "source": "https://zenodo.org/records/17641485",
+    "license": "CC-BY-4.0",
+    "artifact": "prosit/ptm40",
+    "download": "https://zenodo.org/api/records/17641485/files/model.savedmodel.zip/content",
+    "files": {
+      "prosit/ptm40/saved_model.pb": "c92fc609ff85f924144cdfe87e7f9e33aeae27815f3eef342f5918fc25497f3c",
+      "prosit/ptm40/variables/variables.data-00000-of-00001": "ce63b48cfab5dfec6a845ce661fc36be379156350298d9e0f91dd8f325f46bf2",
+      "prosit/ptm40/variables/variables.index": "90fc78626241d3d2f8d44d814f5679893703af6999c677438be934fce6d47e50"
+    },
+    "adapter": "prosit-ptm",
+    "extra": "prosit",
+    "validation": "execution",
+    "encoder": "atom-counts"
+  },
+  "prosit-2025-40ptm-irt": {
+    "tasks": [
+      "rt"
+    ],
+    "version": "18935907",
+    "source": "https://zenodo.org/records/18935907",
+    "license": "CC-BY-4.0",
+    "artifact": "prosit/irt40",
+    "download": "https://zenodo.org/api/records/18935907/files/model.savedmodel.zip/content",
+    "files": {
+      "prosit/irt40/saved_model.pb": "5abb7178851982f355f98a8a7d001b6365fa5be4342acaa0c3ffaedeb4ce6428",
+      "prosit/irt40/variables/variables.data-00000-of-00001": "1d3a35633cd6c21019bb6d1f33227bba18b78c99995e6ba7a262584f64236d4c",
+      "prosit/irt40/variables/variables.index": "0fc6e5ebf56ef2302b49db0c5eedbb3be546d7ba366bc4aa5096d36a661c1191"
+    },
+    "adapter": "prosit-ptm",
+    "extra": "prosit",
+    "validation": "execution",
+    "encoder": "atom-counts"
+  },
+  "prosit-2025-22ptm": {
+    "tasks": [
+      "ms2"
+    ],
+    "version": "17641433",
+    "source": "https://zenodo.org/records/17641433",
+    "license": "CC-BY-4.0",
+    "artifact": "prosit/ptm22",
+    "download": "https://zenodo.org/api/records/17641433/files/model.savedmodel.zip/content",
+    "files": {
+      "prosit/ptm22/saved_model.pb": "c7f5a92dc3414f5b4dbe054678ea2a4c103702be05751589f7764b70d2119969",
+      "prosit/ptm22/variables/variables.data-00000-of-00001": "17adb25c7e4f18923a3df29ef6c8e73157524a15a0a1f0ef8c7e49783f14ae59",
+      "prosit/ptm22/variables/variables.index": "187c1771e3addd97cb131697cb29103dc7adb66087e98b516ebde362994050fe"
+    },
+    "adapter": "prosit-ptm",
+    "extra": "prosit",
+    "validation": "execution",
+    "encoder": "atom-counts"
+  },
+  "prosit-2025-22ptm-irt": {
+    "tasks": [
+      "rt"
+    ],
+    "version": "17798879",
+    "source": "https://zenodo.org/records/17798879",
+    "license": "CC-BY-4.0",
+    "artifact": "prosit/irt",
+    "download": "https://zenodo.org/api/records/17798879/files/model.savedmodel.zip/content",
+    "files": {
+      "prosit/irt/saved_model.pb": "4183ef04ca04c89c07df9dcc8c02b1140ab5846aecd7fe38647ae74e446ff6d2",
+      "prosit/irt/variables/variables.data-00000-of-00001": "924f0b4923e161c04d128a8bcf6a997fc292f5ba084d7db4069d431bc9d5cce6",
+      "prosit/irt/variables/variables.index": "90eac3462f3bb35858338906c72777c667fdd4ad049e83fb0a485e6aa3736448"
+    },
+    "adapter": "prosit-ptm",
+    "extra": "prosit",
+    "validation": "outside-iRT-tolerance",
+    "encoder": "atom-counts",
+    "note": "Experimental. The shared 2024 iRT archive misses the published 1e-6 tolerance on arm64."
+  },
+  "prosit-2025-ptm1": {
+    "tasks": [
+      "ms2"
+    ],
+    "version": "16900630",
+    "source": "https://zenodo.org/records/16900630",
+    "license": "CC-BY-4.0",
+    "artifact": "prosit/ptm1",
+    "download": "https://zenodo.org/api/records/16900630/files/model.savedmodel.zip/content",
+    "files": {
+      "prosit/ptm1/saved_model.pb": "0b8dc130559e4ca03c57ec89cc85d8315889accfe0444ff2a7c4c9750a59d66d",
+      "prosit/ptm1/variables/variables.data-00000-of-00001": "acc61cf7e497d225087c2cd8599af09a70f94f79278e13521496394608207e37",
+      "prosit/ptm1/variables/variables.index": "25e5c9f85295bae497680aa29150d087a53b9fb9135e6013540cbbb43227cb21"
+    },
+    "adapter": "prosit-ptm",
+    "extra": "prosit",
+    "validation": "execution",
+    "encoder": "lactylation"
+  },
+  "prosit-2025-ptm1-irt": {
+    "tasks": [
+      "rt"
+    ],
+    "version": "16900600",
+    "source": "https://zenodo.org/records/16900600",
+    "license": "CC-BY-4.0",
+    "artifact": "prosit/irt1",
+    "download": "https://zenodo.org/api/records/16900600/files/model.savedmodel.zip/content",
+    "files": {
+      "prosit/irt1/saved_model.pb": "1cdd7c657b8f37c47c828848e4a4659988b8ff05dd8e1901aa59595e3da3f2e6",
+      "prosit/irt1/variables/variables.data-00000-of-00001": "1d5a6caf2e15122fff188b73fe55902e0bf9a65a085a699b1dd9d5cea7e8fdff",
+      "prosit/irt1/variables/variables.index": "6ee06956b3831b50aa3998315d8709e6ecad6b01ca5a8292849d3976a51fc5cf"
+    },
+    "adapter": "prosit-ptm",
+    "extra": "prosit",
+    "validation": "execution",
+    "encoder": "lactylation"
+  },
+  "prosit-2025-ptm2": {
+    "tasks": [
+      "ms2"
+    ],
+    "version": "15389237",
+    "source": "https://zenodo.org/records/15389237",
+    "license": "CC-BY-4.0",
+    "artifact": "prosit/ptm2",
+    "download": "https://zenodo.org/api/records/15389237/files/model.savedmodel.zip/content",
+    "files": {
+      "prosit/ptm2/saved_model.pb": "68b799d386f50379541140b22d812c87b70a018977b7a062ad9ca84c331e46c1",
+      "prosit/ptm2/variables/variables.data-00000-of-00001": "ccdf84eb44a130614c06f143286824324b2a950ed7776c5479edab4e135980b4",
+      "prosit/ptm2/variables/variables.index": "b8179ea79e2fd941b0577433987343e55ae510a2820b2d8bc057c33eeff8d447"
+    },
+    "adapter": "prosit-ptm",
+    "extra": "prosit",
+    "validation": "execution",
+    "encoder": "ptm2",
+    "note": "Standard residues, C[UNIMOD:4] and M[UNIMOD:35] only. The private label 9990 has no verified mass."
+  },
+  "prosit-2025-ptm2-irt": {
+    "tasks": [
+      "rt"
+    ],
+    "version": "15389155",
+    "source": "https://zenodo.org/records/15389155",
+    "license": "CC-BY-4.0",
+    "artifact": "prosit/irt2",
+    "download": "https://zenodo.org/api/records/15389155/files/model.savedmodel.zip/content",
+    "files": {
+      "prosit/irt2/saved_model.pb": "b8d81a5a9519c04d9f039bd55789b90d4cfff7ae16a9e73072595ae20f03fcf1",
+      "prosit/irt2/variables/variables.data-00000-of-00001": "4e23416eeee6b8d9762eb85b5a8c5beb529324e5ed2780b7bdcf5a055b532a6d",
+      "prosit/irt2/variables/variables.index": "c0e929b4b5d57acd3e6c2d5edc53094938685ebbe73fd8c81bea9048ce628769"
+    },
+    "adapter": "prosit-ptm",
+    "extra": "prosit",
+    "validation": "execution",
+    "encoder": "ptm2",
+    "note": "Standard residues, C[UNIMOD:4] and M[UNIMOD:35] only. The private label 9990 has no verified mass."
+  },
+  "prosit-2025-lac": {
+    "tasks": [
+      "ms2"
+    ],
+    "version": "17522962",
+    "source": "https://zenodo.org/records/17522962",
+    "license": "CC-BY-4.0",
+    "artifact": "prosit/ptm1",
+    "download": "https://zenodo.org/api/records/17522962/files/model.savedmodel.zip/content",
+    "files": {
+      "prosit/ptm1/saved_model.pb": "0b8dc130559e4ca03c57ec89cc85d8315889accfe0444ff2a7c4c9750a59d66d",
+      "prosit/ptm1/variables/variables.data-00000-of-00001": "acc61cf7e497d225087c2cd8599af09a70f94f79278e13521496394608207e37",
+      "prosit/ptm1/variables/variables.index": "25e5c9f85295bae497680aa29150d087a53b9fb9135e6013540cbbb43227cb21"
+    },
+    "adapter": "prosit-ptm",
+    "extra": "prosit",
+    "validation": "execution",
+    "encoder": "lactylation"
+  },
+  "prosit-2025-lac-irt": {
+    "tasks": [
+      "rt"
+    ],
+    "version": "17523023",
+    "source": "https://zenodo.org/records/17523023",
+    "license": "CC-BY-4.0",
+    "artifact": "prosit/irt1",
+    "download": "https://zenodo.org/api/records/17523023/files/model.savedmodel.zip/content",
+    "files": {
+      "prosit/irt1/saved_model.pb": "1cdd7c657b8f37c47c828848e4a4659988b8ff05dd8e1901aa59595e3da3f2e6",
+      "prosit/irt1/variables/variables.data-00000-of-00001": "1d5a6caf2e15122fff188b73fe55902e0bf9a65a085a699b1dd9d5cea7e8fdff",
+      "prosit/irt1/variables/variables.index": "6ee06956b3831b50aa3998315d8709e6ecad6b01ca5a8292849d3976a51fc5cf"
+    },
+    "adapter": "prosit-ptm",
+    "extra": "prosit",
+    "validation": "execution",
+    "encoder": "lactylation"
+  },
+  "alphapeptdeep": {
+    "tasks": [
+      "rt",
+      "ms2",
+      "im"
+    ],
+    "version": "1.5.1/v3",
+    "source": "https://github.com/MannLabs/alphapeptdeep/releases/tag/pre-trained-models",
+    "license": "See upstream model terms",
+    "artifact": "pretrained_models_v3.zip",
+    "download": "https://github.com/MannLabs/alphapeptdeep/releases/download/pre-trained-models/pretrained_models_v3.zip",
+    "files": {
+      "pretrained_models_v3.zip": "345cb24154843ad320181b6feaeaf6e7a284d88f1b52dfe9648e0aa5d594b958"
+    },
+    "extra": "alpha",
+    "validation": "native-package"
+  },
+  "ms2pip-hcd2021": {
+    "tasks": [
+      "ms2"
+    ],
+    "version": "4.2.0/HCD2021",
+    "source": "https://zenodo.org/records/13270668",
+    "license": "CC-BY-4.0",
+    "artifact": "ms2pip/HCD2021",
+    "files": {
+      "ms2pip/HCD2021/model_20210416_HCD2021_B.xgboost": "f0206a3c4c1c1e1229c32f61b4b07dc6fcb1469d7df4107ba2bd4eef23d9930a",
+      "ms2pip/HCD2021/model_20210416_HCD2021_Y.xgboost": "6da92217eb7c9dd09e930b32d1f8e6ed0f4237baf176fb72230676cb651b4466"
+    },
+    "download": {
+      "ms2pip/HCD2021/model_20210416_HCD2021_B.xgboost": "https://zenodo.org/records/13270668/files/model_20210416_HCD2021_B.xgboost",
+      "ms2pip/HCD2021/model_20210416_HCD2021_Y.xgboost": "https://zenodo.org/records/13270668/files/model_20210416_HCD2021_Y.xgboost"
+    },
+    "extra": "ms2pip",
+    "validation": "native-package"
+  },
+  "prosit-2026-metamorpheus": {
+    "tasks": [
+      "ms2"
+    ],
+    "version": "2026",
+    "source": "https://zenodo.org/records/25064622",
+    "license": "CC-BY-4.0",
+    "artifact": "Prosit2026MetaMorpheusPTM.dat",
+    "download": "https://zenodo.org/records/25064622/files/Prosit2026MetaMorpheusPTM.dat",
+    "files": {
+      "Prosit2026MetaMorpheusPTM.dat": "b9ef2cd74d1aa24d9fd159ae9fe7ac8eb89a4db472c6f122b3a8e68d2a025a44"
+    },
+    "extra": "torch",
+    "validation": "synthetic-network-and-execution"
+  }
 }

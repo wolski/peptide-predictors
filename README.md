@@ -1,66 +1,84 @@
 # Peptide predictors
 
-Predict peptide retention and annotated MS2 spectra on a local CPU. The Python API takes Arrow tables, and the command line reads and writes Parquet. Every model loads from disk and checks its SHA-256 digest before inference. Inference needs no network access, service, container or GPU.
+Use a common Arrow API or a Parquet command line to predict retention, annotated MS2 spectra, collision-energy splines, CCS and inverse mobility on a local CPU. The [registry](src/peptide_predictors/weights.json) contains 22 model identifiers. It pins each file by SHA-256 and records provenance, supported tasks and the level of testing. Predictions never initiate a model download.
 
-This development version has been tested on Apple Silicon with Python 3.11. Its first supported input is a batch of peptidoforms. FASTA digestion, ion mobility, complete library assembly, search-engine export and Linux and Windows verification remain open.
+Tested on Apple Silicon with Python 3.11. FASTA digestion, library assembly, search-engine export and Linux and Windows verification remain open.
 
-## Run locally
+## Local setup
 
-Use the prepared environment and [model pack](models/) in this checkout. The model pack is local and excluded from Git and the Python wheel. On another machine, copy it separately, install the wheel and the optional runtimes for the models you want. See [model provenance](docs/models.md) for the required files.
+For the full development environment on Apple Silicon, install the tested Python package versions from the [environment snapshot](docs/macos-arm64-py311.txt). The install step can use a package index. Add `--offline` to use a populated uv cache. For a smaller installation, select only the extras you need from the table below.
+
+```sh
+uv venv --python 3.11
+uv pip install -c docs/macos-arm64-py311.txt -e '.[torch,prosit,compomics,ms2pip,alpha,test]'
+.venv/bin/peptide-predictors models list
+.venv/bin/peptide-predictors models verify deeplc im2deep
+```
+
+DeepLC and IM2Deep use the files in their installed packages. All other models use the directory selected by `--model-dir`, then `PEPTIDE_MODELS`, then `models` in the working directory. This checkout contains a local pack outside Git. Choose a persistent directory and set `PEPTIDE_MODELS` to share one copy across environments.
+
+```sh
+# Explicit download from the registered public source
+.venv/bin/peptide-predictors models download prosit-2025-40ptm prosit-2025-40ptm-irt
+
+# Offline transfer from an existing model pack
+.venv/bin/peptide-predictors models download --all --source /path/to/pack --model-dir ./models
+.venv/bin/peptide-predictors models verify --all
+```
+
+Only the download command without a local source uses the network. Existing files must pass verification and are never replaced. UniSpec and Prosit 2020 HCD require our local CPU exports. An online download of all models into an empty directory reports these missing files. See [model sources and test evidence](docs/models.md). The verification column concerns file integrity. The validation column distinguishes numerical comparisons from execution checks.
+
+## Python and CLI
 
 ```python
 import pyarrow as pa
-from peptide_predictors import predict_rt, predict_ms2, predict_splines
+from peptide_predictors import predict_im, predict_ms2, predict_rt, predict_splines
 
 precursors = pa.table({
     "id": ["p1", "p2"],
     "peptidoform": ["AAAAAA", "RHKDESTNQC[UNIMOD:4]GPAVILM[UNIMOD:35]FYW"],
     "charge": [3, 3],
+    "precursor_mz": [149.0850256, 823.3877051],
     "nce": [25.0, 27.0],
     "instrument": ["Lumos", "Lumos"],
+    "fragmentation": ["HCD", "HCD"],
 })
-
-rt = predict_rt(precursors)
+rt = predict_rt(precursors, model="deeplc")
+mobility = predict_im(precursors, model="im2deep")
 splines = predict_splines(precursors)
-spectra = predict_ms2(precursors, model="altimeter")
+spectra = predict_ms2(precursors, model="prosit-2025-40ptm")
 ```
 
-Use the same table for all predictors. Only columns needed by the selected model are read. The stable ID links predictions back to the input and its metadata. Set `model_dir` to select a different local pack. The default is the directory named `models` under the working directory.
-
 ```sh
-.venv/bin/peptide-predictors rt precursors.parquet rt.parquet
+.venv/bin/peptide-predictors rt precursors.parquet rt.parquet --model deeplc
+.venv/bin/peptide-predictors im precursors.parquet mobility.parquet --model im2deep
 .venv/bin/peptide-predictors splines precursors.parquet splines.parquet
 .venv/bin/peptide-predictors ms2 precursors.parquet peaks.parquet --model unispec
 ```
 
-Use `--model-dir` for a separate model directory. The CLI refuses to overwrite an existing output. Both interfaces validate all inputs before inference. Batches default to 128 precursors. The current implementation keeps the whole input and output tables in memory.
+For calibrated DeepLC RT in minutes, provide a separate Arrow table of reference peptidoforms and measured `rt_minutes` via `calibration=` or a Parquet file via `--calibration`. The adapter fits the reference once per request. Without it, DeepLC returns the native PXD005573_mcp output. Do not interpret it as an observed time on your gradient.
 
 ## Contract
 
-Supply a unique, nonempty string or integer `id` and an uppercase `peptidoform`. Use the 20 standard residues and explicit ProForma UniMod tokens such as `M[UNIMOD:35]`. The first MS2 profile accepts oxidized M and requires every C to be `C[UNIMOD:4]`. Other MS2 modifications fail with the row ID. Chronologer accepts the additional [residue-specific tokens](src/peptide_predictors/_koina/rt.py) and N-terminal acetylation or TMT labels.
+Supply unique, nonempty string or integer IDs in `id` and uppercase `peptidoform` strings with explicit UniMod tags such as `M[UNIMOD:35]`. Batches default to 128 peptides. Both interfaces validate every row before loading weights. The full input and output remain in memory. The CLI refuses to overwrite output.
 
-| Method and model | Additional columns | Accepted inputs |
-|---|---|---|
-| `predict_rt` · `chronologer` | None | 2–50 residues |
-| `predict_splines` · `altimeter` | `charge` | 2–40 residues, charge 1–7 |
-| `predict_ms2` · `altimeter` | `charge`, `nce` | As above, 6 < NCE < 55 |
-| `predict_ms2` · `unispec` | `charge`, `nce`, `instrument` | 2–40 residues, Lumos 1–8, QE/QEHFX/Elite 2–5, Velos 2–4 |
-| `predict_ms2` · `prosit-2020-hcd` or `prosit-2023-timstof` | `charge`, `nce` | 2–30 residues, charge 1–6 |
+| Identifier | Tasks | Extra | Inputs beyond ID and peptidoform |
+|---|---|---|---|
+| `deeplc` | RT | compomics | 2–60 residues |
+| `im2deep` | IM | compomics | 2–60 residues, charge 1–6, positive precursor_mz |
+| `chronologer` | RT | torch | 2–50 residues |
+| `altimeter` | splines, MS2 | torch | 2–40 residues, charge 1–7, 6 < nce < 55 for MS2 |
+| `unispec` | MS2 | torch | 2–40 residues, nce, instrument and charge. Lumos 1–8, QE/QEHFX/Elite 2–5, Velos 2–4 |
+| `prosit-2020-hcd`, `prosit-2023-timstof` | MS2 | prosit | 2–30 residues, charge 1–6, nce |
+| `prosit-2024-ptm`, `prosit-2025-40ptm`, `prosit-2025-22ptm`, `prosit-2025-ptm1`, `prosit-2025-ptm2`, `prosit-2025-lac` | MS2, append `-irt` for RT | prosit | 2–30 residues. For MS2 supply charge 1–6, nce and fragmentation (HCD or CID). PTM1 and lac MS2 also require instrument (Lumos, Astral or Eclipse) |
+| `prosit-2026-metamorpheus` | MS2 | torch | 2–50 residues, charge 1–6, nce, fragmentation (HCD or CID) |
+| `ms2pip-hcd2021` | MS2 | ms2pip | 4–100 residues, charge 1–6. Model uses fixed settings |
+| `alphapeptdeep` | RT, MS2, IM | alpha | 2–60 residues. MS2 and IM need charge 1–6. MS2 needs nce and instrument. IM needs positive precursor_mz |
 
-Supply normalized collision energy in percent, strictly between 0 and 100 unless the model has a narrower interval. These are input checks. They do not establish accuracy over the full range.
+Supply normalized collision energy in percent strictly between 0 and 100 unless the model has a narrower range. These checks do not establish accuracy across the full range. See [accepted modifications and limitations](docs/models.md).
 
-The RT table contains `id` and `rt` on Chronologer's %ACN scale. MS2 rows carry `id`, `nce`, `annotation`, `mz` and linear `intensity`. UniSpec also returns the instrument. Padding and masked ions are excluded. Spline rows contain the ion index, annotation, m/z, four coefficients and eight knots. Arrow schema metadata records the model, weight hashes, format version and scale or normalization.
+Output tables keep the input ID type. RT adds `rt` with its scale in schema metadata. IM adds `ccs` in Å² and `predicted_im` in V·s/cm² (1/K₀). Spectra add `annotation`, `mz`, linear `intensity` and `nce` (null for MS²PIP). Splines add the ion index, annotation, m/z, four coefficients and eight knots. Metadata records model, version, source, weight hashes, validation status and task settings.
 
-**Altimeter immonium masses differ from Koina's saved reference.** The package calculates the mass of each annotation independently. The [validation notes](docs/models.md) explain the difference and link every affected row.
+## Tests
 
-## Development
-
-```sh
-uv venv --python 3.11
-uv pip install -e '.[torch,prosit,test]'
-.venv/bin/python -m pytest -m 'not models'
-PEPTIDE_MODELS="$PWD/models" .venv/bin/python -m pytest
-uv build --wheel
-```
-
-Dependency installation may access package indexes. With a prepopulated cache use `uv --offline`. Inference never downloads weights. Run the model tests with a local pack, or omit the environment variable to run only the contract tests.
+Run `.venv/bin/python -m pytest -m 'not models'` for input and registry checks. For the full suite, use the [offline Mac procedure](docs/models.md#offline-mac-check). The shared Prosit 2024 and 22-PTM iRT checkpoint has one explicit expected failure against the original 10⁻⁶ threshold. Altimeter computes each immonium mass independently of earlier annotations, which changes 51 values in the public fixture.

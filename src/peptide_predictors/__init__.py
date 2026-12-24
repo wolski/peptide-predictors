@@ -4,46 +4,74 @@ from pathlib import Path
 
 import pyarrow as pa
 
+from .alpha import AlphaIM, AlphaMS2, AlphaRT
+from .compomics import DeepLC, IM2Deep
 from .core import run
+from .metamorpheus import MetaMorpheus
+from .ms2pip import MS2PIP
 from .prosit import PrositHCD, PrositTOF
+from .ptm import PrositPTM
+from .registry import MODELS
 from .torch_models import Altimeter, AltimeterSplines, Chronologer, UniSpec
 
-__all__ = ["predict_ms2", "predict_rt", "predict_splines"]
-_RT = {Chronologer.name: Chronologer}
-_MS2 = {c.name: c for c in (Altimeter, UniSpec, PrositHCD, PrositTOF)}
-_SPLINES = {AltimeterSplines.name: AltimeterSplines}
+__all__ = ["predict_im", "predict_ms2", "predict_rt", "predict_splines"]
+_ADAPTERS = {
+    "rt": (Chronologer, DeepLC, AlphaRT),
+    "ms2": (Altimeter, UniSpec, PrositHCD, PrositTOF, MetaMorpheus, MS2PIP, AlphaMS2),
+    "splines": (AltimeterSplines,),
+    "im": (IM2Deep, AlphaIM),
+}
 
 
-def _adapter(models, name):
-    if name not in models:
-        raise ValueError(f"unknown model {name!r}, expected one of {', '.join(models)}")
-    return models[name]()
+def _adapter(task, name, calibration=None):
+    spec = MODELS.get(name)
+    if not spec or task not in spec["tasks"]:
+        raise ValueError(f"unknown model {name!r} for {task}")
+    if calibration is not None:
+        if name != DeepLC.name:
+            raise ValueError("reference calibration is available only for deeplc")
+        return DeepLC(calibration=calibration)
+    if spec.get("adapter") == "prosit-ptm":
+        return PrositPTM(name)
+    return next(cls for cls in _ADAPTERS[task] if cls.name == name)()
 
 
 def predict_rt(
     peptides: pa.Table,
     *,
     model: str = "chronologer",
-    model_dir: str | Path = "models",
+    model_dir: str | Path | None = None,
     batch_size: int = 128,
+    calibration: pa.Table | None = None,
 ) -> pa.Table:
-    """Return one retention prediction per id. Read the scale from schema metadata."""
-    return run(peptides, _adapter(_RT, model), model_dir, batch_size)
+    """Predict retention. Optional DeepLC calibration requires peptidoform and rt_minutes."""
+    return run(peptides, _adapter("rt", model, calibration), model_dir, batch_size)
 
 
 def predict_ms2(
-    precursors: pa.Table, *, model: str, model_dir: str | Path = "models", batch_size: int = 128
+    precursors: pa.Table, *, model: str, model_dir: str | Path | None = None, batch_size: int = 128
 ) -> pa.Table:
-    """Predict annotated spectra using each precursor's charge and normalized collision energy (nce)."""
-    return run(precursors, _adapter(_MS2, model), model_dir, batch_size)
+    """Predict annotated spectra at the selected model's energy settings."""
+    return run(precursors, _adapter("ms2", model), model_dir, batch_size)
 
 
 def predict_splines(
     precursors: pa.Table,
     *,
     model: str = "altimeter",
-    model_dir: str | Path = "models",
+    model_dir: str | Path | None = None,
     batch_size: int = 128,
 ) -> pa.Table:
     """Return Altimeter's ranked fragments, four coefficients and eight knots per ion."""
-    return run(precursors, _adapter(_SPLINES, model), model_dir, batch_size)
+    return run(precursors, _adapter("splines", model), model_dir, batch_size)
+
+
+def predict_im(
+    precursors: pa.Table,
+    *,
+    model: str = "im2deep",
+    model_dir: str | Path | None = None,
+    batch_size: int = 128,
+) -> pa.Table:
+    """Return CCS and inverse reduced mobility for each precursor."""
+    return run(precursors, _adapter("im", model), model_dir, batch_size)
