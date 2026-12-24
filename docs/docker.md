@@ -28,7 +28,15 @@ options=(--rm --user "$(id -u):$(id -g)" --network none --cap-drop ALL
 
 ## Prepare precursors from FASTA
 
-The image includes [protein-fasta](https://github.com/anndata-omics-bridge/protein-fasta) in its own Python 3.13 environment. The Python 3.11 prediction environment uses NumPy 1.26. Both commands run offline in the same image and exchange Parquet. The [Dockerfile](../Dockerfile) pins the producer revision. For a native installation, put that revision's `protein-fasta[cli]` executable on PATH from a separate Python 3.13 environment. Existing precursor tables can go straight to prediction.
+Both CLIs share a single Python 3.12 environment. For a complete target library, place the FASTA in the work directory and the verified external AlphaPeptDeep pack in the models directory.
+
+```bash
+docker run "${options[@]}" -v "$work:/work" "$id" library --fasta proteins.fasta \
+  --cut 'K*,R*,!*P' --missed-cleavages 1 --fixed-mod 'UniMod:4,57.021464,C' \
+  --min-pr-charge 2 --max-pr-charge 3 --out-lib targets.speclib.parquet
+```
+
+To keep all intermediates, use the separate commands below. Each workflow needs fresh output paths.
 
 Place a FASTA file named `proteins.fasta` in the work directory. This example uses fully tryptic peptides with fixed carbamidomethylation on C. The producer keeps the protein origins, resolved settings and checksums alongside the precursor table.
 

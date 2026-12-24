@@ -42,3 +42,73 @@ def test_fasta_to_predictions(tmp_path):
             assert np.isfinite(values[field].to_numpy()).all()
             if field != "rt":
                 assert values[field].to_numpy().min() > 0
+
+
+@pytest.mark.models
+def test_offline_spectral_library(tmp_path):
+    """Run both CLIs and all three models with the same interpreter and no network."""
+    import sys
+    from importlib.metadata import version
+
+    from peptide_predictors.diann import SCHEMA
+
+    assert sys.version_info[:2] == (3, 12)
+    assert version("cyclopts").startswith("5.")
+    fasta = tmp_path / "synthetic.fasta"
+    fasta.write_text(
+        ">sp|P1|ONE_HUMAN test GN=ONE\nAAAACLDKWGDIEFPPPFGR\n"
+        ">sp|P2|TWO_YEAST test GN=TWO\nAAAACLDK\n"
+    )
+    out = tmp_path / "synthetic.speclib.parquet"
+    cmd = [
+        "peptide-predictors",
+        "library",
+        "--fasta",
+        fasta,
+        "--out-lib",
+        out,
+        "--predictor",
+        "--gen-spec-lib",
+        "--cut",
+        "K*,R*,!*P",
+        "--missed-cleavages",
+        "0",
+        "--min-pep-len",
+        "7",
+        "--max-pep-len",
+        "30",
+        "--fixed-mod",
+        "UniMod:4,57.021464,C",
+        "--min-pr-charge",
+        "2",
+        "--max-pr-charge",
+        "3",
+        "--min-pr-mz",
+        "390",
+        "--max-pr-mz",
+        "1010",
+    ]
+    report = json.loads(subprocess.check_output(cmd, cwd=tmp_path))
+    lib = pq.read_table(out)
+    assert lib.schema.equals(SCHEMA)
+    assert json.loads(lib.schema.metadata[b"peptide-predictors"])["models"] == report["models"]
+    assert report["precursors"] == 3 and report["fragments"] == len(lib)
+    assert set(lib["Precursor.Id"].to_pylist()) == {
+        "AAAAC(UniMod:4)LDK2",
+        "WGDIEFPPPFGR2",
+        "WGDIEFPPPFGR3",
+    }
+    for key in lib["Precursor.Id"].unique().to_pylist():
+        group = [r for r in lib.to_pylist() if r["Precursor.Id"] == key]
+        assert 4 <= len(group) <= 12
+        assert max(r["Relative.Intensity"] for r in group) == 1
+        assert all(
+            r["Fragment.Type"] in ("b", "y") and r["IM"] > 0 and np.isfinite(r["RT"]) for r in group
+        )
+        if key.startswith("AAA"):
+            assert all(
+                r["Protein.Ids"] == "P1;P2" and r["Genes"] == "ONE;TWO" and r["Proteotypic"] == 0
+                for r in group
+            )
+        else:
+            assert all(r["Protein.Ids"] == "P1" and r["Proteotypic"] == 1 for r in group)

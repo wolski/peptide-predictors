@@ -20,6 +20,7 @@ from loguru import logger
 from . import _adapter, core  # pyright: ignore[reportPrivateUsage]
 from .config import PredictionConfig, Preset, load_config
 from .config import preset as make_preset
+from .library import library
 from .registry import MODELS, install, verify
 from .ui import write_editor
 from .workflow import predict as run_config
@@ -27,6 +28,7 @@ from .workflow import predict as run_config
 app = cyclopts.App(name="peptide-predictors", help="Predict peptide properties on a local CPU.")
 config_app = cyclopts.App(name="config", help="Create, edit and validate JSON settings.")
 app.command(config_app)
+app.command(library)
 
 
 @config_app.command

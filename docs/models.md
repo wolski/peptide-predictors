@@ -55,19 +55,23 @@ The [original benchmark](../benchmarks/README.md) used a common cohort of 7–30
 
 ## Install the fork offline
 
-The `alpha` extra pins the full Git commit. To install without a GitHub connection, build its wheel from the existing sibling checkout and supply that local wheel to uv. The following commands run from the predictor repository with Python 3.11, a populated uv cache and the pinned Git object already present. If the two wheels have been transferred into `dist`, skip the export and build commands.
+The `alpha` extra pins the full Git commit. To install without a GitHub connection, build its wheel from the existing sibling checkout and supply that local wheel to uv. The following commands run from the predictor repository with Python 3.12, a populated uv cache and the pinned Git object already present. If the three wheels have been transferred into `dist`, skip the export and build commands.
 
 ```sh
 stage=$(mktemp -d)
 git -C ../alphapeptdeep archive bea6263dd61ea7724e95a586f16424dea7cb0855 | tar -xf - -C "$stage"
-uv build --offline --wheel --python 3.11 --out-dir "$PWD/dist" "$stage"
-uv build --offline --wheel --python 3.11 .
+uv build --offline --wheel --python 3.12 --out-dir "$PWD/dist" "$stage"
+producer=$(mktemp -d)
+git -C ../../anndata_bridge/protein_fasta archive 9bee310caec351011b8339198f85ddf6eb06a808 | tar -xf - -C "$producer"
+uv build --offline --wheel --python 3.12 --out-dir "$PWD/dist" "$producer"
+uv build --offline --wheel --python 3.12 .
 
 override=$(mktemp)
 printf 'peptdeep @ file://%s/dist/peptdeep-1.5.2.dev0-py3-none-any.whl\n' "$PWD" > "$override"
-uv venv --offline --python 3.11 .venv-full
+printf 'protein-fasta[cli] @ file://%s/dist/protein_fasta-0.3.2-py3-none-any.whl\n' "$PWD" >> "$override"
+uv venv --offline --python 3.12 .venv-full
 uv pip install --offline --python .venv-full/bin/python --overrides "$override" \
-    -c docs/macos-arm64-py311.txt \
+    -c docker/constraints.txt \
     'dist/peptide_predictors-0.1.0.dev3-py3-none-any.whl[torch,prosit,compomics,ms2pip,alpha,test]'
 uv pip check --offline --python .venv-full/bin/python
 ```

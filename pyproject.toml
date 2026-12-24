@@ -7,10 +7,12 @@ name = "peptide-predictors"
 version = "0.1.0.dev3"
 description = "Local CPU inference for peptide retention times, mobility and annotated fragment spectra"
 readme = "README.md"
-requires-python = ">=3.11"
+requires-python = ">=3.12"
 dependencies = [
     "cyclopts>=5.2,<6",
     "loguru>=0.7.3,<0.8",
+    "polars>=1.43.2,<2",
+    "protein-fasta[cli] @ git+https://github.com/anndata-omics-bridge/protein-fasta.git@9bee310caec351011b8339198f85ddf6eb06a808",
     "numpy>=1.26",
     "pyarrow>=16",
     "pydantic>=2.10,<3",
@@ -63,7 +65,7 @@ source = ["peptide_predictors"]
 show_missing = true
 
 [tool.pyright]
-pythonVersion = "3.11"
+pythonVersion = "3.12"
 include = ["src/peptide_predictors/config.py", "src/peptide_predictors/cli.py", "src/peptide_predictors/ui.py", "src/peptide_predictors/workflow.py"]
 typeCheckingMode = "strict"
 
@@ -73,11 +75,12 @@ extend_exclude = ["benchmarks"]
 
 [tool.deptry.per_rule_ignores]
 # The alpha extra pins the runtime used by peptdeep. Test tools remain an installable extra.
-DEP002 = ["alphabase", "pytest", "ruff"]
+# protein-fasta is invoked via its installed CLI.
+DEP002 = ["alphabase", "protein-fasta", "pytest", "ruff"]
 
 [tool.ruff]
 line-length = 100
-target-version = "py311"
+target-version = "py312"
 
 [tool.pytest.ini_options]
 addopts = "-ra --strict-config --strict-markers"

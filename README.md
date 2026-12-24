@@ -2,15 +2,29 @@
 
 Use a common Arrow API or a Parquet command line to predict retention, annotated MS2 spectra, collision-energy splines, CCS and inverse mobility on a local CPU. The [registry](src/peptide_predictors/weights.json) contains 22 model identifiers. It pins each file by SHA-256 and records provenance, supported tasks and the level of testing. Predictions never initiate a model download.
 
-Tested on Apple Silicon with Python 3.11. The [public Linux CPU image](https://github.com/wolski/peptide-predictors/pkgs/container/peptide-predictors) supports x86-64 and ARM64. It includes the [protein-fasta](https://github.com/anndata-omics-bridge/protein-fasta) CLI for digestion and precursor generation. See [offline FASTA prediction and the three-species benchmark](docs/docker.md). Search-engine library assembly, export and Windows verification remain open.
+The [Linux CPU image](https://github.com/wolski/peptide-predictors/pkgs/container/peptide-predictors) supports x86-64 and ARM64. The predictor and [protein-fasta](https://github.com/anndata-omics-bridge/protein-fasta) use one Python 3.12 environment with Cyclopts 5. See [offline deployment](docs/docker.md).
+
+## Generate a spectral library
+
+After setup, put the verified AlphaPeptDeep pack in `models/` and run the following command. DeepLC and IM2Deep use their installed weights. All prediction runs locally.
+
+```sh
+peptide-predictors library --fasta proteins.fasta \
+  --cut 'K*,R*,!*P' --missed-cleavages 1 --min-pep-len 7 --max-pep-len 30 \
+  --fixed-mod 'UniMod:4,57.021464,C' --var-mod 'UniMod:35,15.994915,M' --var-mods 1 \
+  --min-pr-charge 2 --max-pr-charge 3 --min-pr-mz 390 --max-pr-mz 1010 \
+  --predictor --gen-spec-lib --out-lib targets.speclib.parquet
+```
+
+Add `--dry-run` to count candidates without inference. Repeat `--fasta` for several inputs. The command accepts a subset of [DIA-NN options](https://github.com/vdemichev/DiaNN#command-line-reference). Prediction and generation are implicit. Use `--config` to select models or `--model-dir` to locate existing weights. See the [Parquet format and selection rules](docs/guide/index.md#spectral-libraries).
 
 ## Local setup
 
-For the full development environment on Apple Silicon, install the tested Python package versions from the [environment snapshot](docs/macos-arm64-py311.txt). The `alpha` extra pins [wolski/alphapeptdeep at bea6263](https://github.com/wolski/alphapeptdeep/commit/bea6263dd61ea7724e95a586f16424dea7cb0855). The following installation can use GitHub and a package index. For a disconnected machine, use the [offline wheel instructions](docs/models.md#install-the-fork-offline). For a smaller installation, select only the extras you need from the table below.
+Install a Python 3.12 environment. The initial install uses GitHub and a package index. For a disconnected machine, use the [offline wheel instructions](docs/models.md#install-the-fork-offline).
 
 ```sh
-uv venv --python 3.11
-uv pip install -c docs/macos-arm64-py311.txt -e '.[torch,prosit,compomics,ms2pip,alpha,test]'
+uv venv --python 3.12
+uv pip install -c docker/constraints.txt -e '.[torch,prosit,compomics,ms2pip,alpha,test]'
 .venv/bin/peptide-predictors models list
 .venv/bin/peptide-predictors models verify deeplc im2deep
 ```
@@ -108,7 +122,7 @@ Run `.venv/bin/python -m pytest -m 'not models'` for input and registry checks. 
 
 ## Development checks
 
-The [FGCZ Python template](https://github.com/fgcz/fgcz_python_project_template) provides the conventions for uv builds, Cyclopts, Loguru, strict Pyright, Ruff, deptry, pytest, pre-commit and MkDocs. The combined AlphaPeptDeep and TensorFlow lock targets Python 3.11 and 3.12. Keep the development environment separate from the installation containing all model extras.
+The [FGCZ Python template](https://github.com/fgcz/fgcz_python_project_template) provides the conventions for uv builds, Cyclopts, Loguru, strict Pyright, Ruff, deptry, pytest, pre-commit and MkDocs. The combined AlphaPeptDeep and TensorFlow lock targets Python 3.12. Keep the development environment separate from the installation containing all model extras.
 
 ```sh
 export UV_PROJECT_ENVIRONMENT=.venv-check

@@ -42,7 +42,7 @@ Use `config validate` for authoritative Pydantic validation of version, keys, ty
 
 ## Input and selection
 
-Each input row has a unique string or integer `id` and an uppercase `peptidoform` with explicit UniMod tags. Supply one row per charge state and include integer `charge` for MS2 or mobility. The workflow does not digest FASTA, enumerate charges, add modifications or create decoys. The editor lists supported UniMod IDs per model.
+Each input row has a unique string or integer `id` and an uppercase `peptidoform` with explicit UniMod tags. Supply one row per charge state and include integer `charge` for MS2 or mobility. Use the library command below for FASTA input. The editor lists supported UniMod IDs per model.
 
 - The length filter counts residues. Neutral mass in Da includes water and the local monoisotopic modification shifts. Unknown shifts raise an error when a calculation needs them.
 - Precursor selection uses the input `precursor_mz` column when supplied. Otherwise, if needed, it computes m/z from the modified neutral mass and the number of protons matching `charge`. All mass and m/z intervals are inclusive.
@@ -75,3 +75,12 @@ report = predict(Path("precursors.parquet"), settings, dry_run=True)
 ```
 
 For individual raw outputs, use `rt`, `ms2`, `im` or `splines` with input and output Parquet paths. Altimeter spline coefficients are available through the dedicated command.
+
+## Spectral libraries
+
+`peptide-predictors library --fasta proteins.fasta --out-lib targets.speclib.parquet` prepares target ions with protein-fasta and joins predicted spectra by precursor ID. The producer uses ProForma internally. The output follows the 29-column DIA-NN 2.7 fragment-level Parquet layout with UniMod labels. Binary `.speclib` files are a different format. The command creates a new file and refuses to replace an existing one.
+
+- The default digest uses trypsin, zero missed cleavages, length 7–50, charges 2 and 3 and no automatic modifications. Use `--profile hye` for the frozen three-species selection. The help lists cleavage, modification, neutral mass, precursor charge and m/z options. Supply both charge limits together.
+- The default models are DeepLC, AlphaPeptDeep and IM2Deep with Orbitrap fragment selection. A prediction JSON can apply further peptide and precursor filters. Command-line fragment m/z limits override JSON. The output path comes from `--out-lib`. Use a model-compatible range and supported modifications.
+- RT and MS2 are required. The Parquet footer field `peptide-predictors` records RT scale, model hashes, selection counts and resolved settings. DeepLC is uncalibrated unless supplied with references. IM uses inverse mobility or zero when disabled. Relative intensity is scaled to the retained base peak. Export accepts b/y series with explicit charge or implicit charge one, including supported water and ammonia losses. Unsupported labels stop publication.
+- Protein assignments use the eligible occurrences of each peptidoform. Protein groups list the mapped accessions. No decoys are generated. Q-values, scores, opaque flags and quantification exclusions are zero. PTM confidence is one. These are prediction defaults and convey no experimental evidence.
