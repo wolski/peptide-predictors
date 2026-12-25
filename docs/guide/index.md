@@ -209,4 +209,4 @@ Use fully specific digestion. Pioneer's compact representation holds precursor c
 }
 ```
 
-In auto mode the instrument NCE determines peak selection and ranking. For ranking across energies, choose [spline mode](#collision-energy). Both native and fitted libraries share the same Julia evaluator. A reload check compares the leading peak against Python at three NCE values.
+Pioneer ranks curves by area across the grid by default. Set `"collision_energy": {"mode":"spline", "ranking":"reference"}` to rank at the requested NCE. Fixed predictions always use the reference intensity. See [collision energy](#collision-energy). Both native and fitted libraries share the same Julia evaluator. A reload check compares the leading peak against Python at three NCE values.

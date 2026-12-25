@@ -283,8 +283,16 @@ class Spectra:
         for frame in self.checked():
             # Search only the current batch. Hashing the entire precursor table per batch
             # makes streaming quadratic on a full proteome.
-            at = mapping["spectrum_id"].search_sorted(frame["spectrum_id"].unique())
-            subset = mapping[at.filter(at < len(mapping)).unique()]
+            ids = frame["spectrum_id"].unique()
+            at = mapping["spectrum_id"].search_sorted(ids)
+            valid = at < len(mapping)
+            at = at.filter(valid)
+            # search_sorted can point to the next greater ID in gaps between roles.
+            # Skip disjoint batches before joining multi-chunk fixed-size arrays.
+            matches = at.filter(mapping["spectrum_id"].gather(at) == ids.filter(valid))
+            if matches.is_empty():
+                continue
+            subset = mapping[matches]
             peaks = frame.join(subset, on="spectrum_id", how="inner", maintain_order="left")
             if len(peaks):
                 retained = select(evaluator.evaluate(peaks), f)

@@ -1,6 +1,7 @@
 """Offline data and command contracts. These tests never load a predictive model."""
 
 import json
+from pathlib import Path
 
 import numpy as np
 import polars as pl
@@ -186,3 +187,26 @@ def test_interrupted_publication(tmp_path, monkeypatch):
     with pytest.raises(OSError, match="disk full"):
         publish(src, dest)
     assert not dest.exists() and (src / "data").exists()
+
+
+def test_curve_selection_skips_whole_decoy_batches():
+    # One batch falls between requested IDs, another beyond the last requested ID.
+    def batch(i):
+        data = pl.DataFrame(
+            {"id": [i], "annotation": ["b2"], "mz": [170.0], "coefficients": [[1.0] * 4]}
+        )
+        return candidates(data)
+
+    frames = [batch(1), pl.concat([batch(2), batch(3)]), batch(4), pl.concat([batch(5), batch(6)])]
+    assert frames[-1].n_chunks() > 1
+    ions = pl.DataFrame({"id": list(range(6)), "spectrum_id": list(range(1, 7))})
+    meta = {
+        "collision_energy": {
+            "kind": "native",
+            "knots": NATIVE_KNOTS.tolist(),
+            "grid": [20, 26, 35, 41],
+        }
+    }
+    source = Spectra(Path("."), ions, frames, meta)
+    selected = source.selected(ions[[0, 3]], Fragments(), 30)
+    assert [frame["id"].to_list() for frame in selected] == [[0], [3]]
