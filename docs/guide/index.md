@@ -74,7 +74,46 @@ settings = load_config(Path("config.json").read_text(encoding="utf-8"))
 report = predict(Path("precursors.parquet"), settings, dry_run=True)
 ```
 
-For individual raw outputs, use `rt`, `ms2`, `im` or `splines` with input and output Parquet paths. Altimeter spline coefficients are available through the dedicated command.
+For individual raw outputs, use `rt`, `ms2`, `im` or `splines` with input and output Parquet paths. The raw `splines` command accepts any MS2 model with the model's required input columns except NCE. The default is Altimeter's original ranked output. Other conditioned models use the default grid and the fixed-energy model returns scalar intensities.
+
+## Collision energy
+
+Both `predict` and `library` accept the same `collision_energy` settings. The offline editor exposes the mode, grid and ranking rule. The default `auto` retains the previous behaviour, with native Altimeter curves for Pioneer and scalar intensities otherwise. Select `fixed` to store one intensity per ion even with Altimeter. For a fixed spectrum at NCE 29, use `"collision_energy": {"mode":"fixed","nce":29}`.
+
+```json
+{
+  "predictors": {"rt":{"model":"deeplc"}, "ms2":{"model":"alphapeptdeep"}},
+  "collision_energy": {
+    "mode": "spline",
+    "grid": [20,23,26,29,32,35,38,41],
+    "reference_nce": 30,
+    "ranking": "area"
+  },
+  "fragments": {"ion_types":["b","y"], "neutral_losses":[], "charges":[1,2], "top_n":12}
+}
+```
+
+The example shows the default grid and spline ranking. Optional `reference_nce` in spline mode or `nce` in fixed mode overrides `instrument.nce`. An input table's NCE column still takes precedence. Use a strictly increasing grid covering the reference and, for fitted Pioneer libraries, NCE 21 through 40. Fit grids need at least four independent points.
+
+| MS2 model | Result in spline mode |
+|---|---|
+| Altimeter | One inference supplies four native coefficients per fragment and eight shared knots |
+| Prosit variants, AlphaPeptDeep, UniSpec | One evaluation per grid point, followed by a nonnegative least-squares fit to four cubic B-spline coefficients. The default grid uses the Altimeter knots. Other grids rescale the knot spacing to their endpoints |
+| MS²PIP HCD2021 | One constant intensity. The model ignores collision energy |
+
+The `area` setting ranks and thresholds fragments by their trapezoidal mean intensity across the grid. `reference` uses intensity at the selected NCE. Eligibility uses the supplied ion and mass constraints. The Parquet `intensity` column gives the reference value. The optional `energy_score` column gives the mean. Curve coefficients retain the model scale even when reference intensities use base-peak normalization. The manifest reports `fixed`, `native` or `fitted` and the ranking rule actually used.
+
+The `predict` command saves reusable curves in the MS2 Parquet. To evaluate the retained ions in native units without loading the model again, use the following Python API.
+
+```python
+import pyarrow.parquet as pq
+from peptide_predictors import evaluate_intensity
+
+peaks = pq.read_table("results/ms2.parquet")
+at_27 = evaluate_intensity(peaks, 27)
+```
+
+Fixed spectra return their saved values for any valid NCE. Fitted curves reject extrapolation outside the training grid. The Pioneer writer keeps the curves. DIA-NN and MuMDIA store only the selected reference intensity, normalized per precursor. Save the prediction table separately if you need the curves for subsequent use.
 
 ## Spectral libraries
 
@@ -133,4 +172,4 @@ Use fully specific digestion. Pioneer's compact representation holds precursor c
 }
 ```
 
-The NCE in the instrument settings determines peak selection and ranking. The library stores the original coefficients and shared knot vector, so the search engine can evaluate retained peaks at other energies. A reload check compares the leading peak against Python at three NCE values.
+In auto mode the instrument NCE determines peak selection and ranking. For ranking across energies, choose [spline mode](#collision-energy). Both native and fitted libraries share the same Julia evaluator. A reload check compares the leading peak against Python at three NCE values.

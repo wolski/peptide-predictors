@@ -8,7 +8,7 @@ from tempfile import NamedTemporaryFile
 from typing import Any, get_args
 
 from .compomics import MODS as COMPOMICS_MODS
-from .config import PredictionConfig, Preset, capabilities, preset
+from .config import DEFAULT_GRID, PredictionConfig, Preset, capabilities, preset
 from .core import STANDARD_MODS
 from .ptm import MODS, NTERM
 from .registry import MODELS, weight_root
@@ -58,6 +58,7 @@ def _inventory(model_dir: Path | None) -> dict[str, Any]:
 def write_editor(output: Path | None = None, model_dir: Path | None = None) -> Path:
     """Write one self-contained file, with local availability at generation time."""
     data = {
+        "grid": DEFAULT_GRID,
         "schema": PredictionConfig.model_json_schema(),
         "defaults": PredictionConfig().model_dump(),
         "presets": {k: preset(k).model_dump() for k in get_args(Preset)},

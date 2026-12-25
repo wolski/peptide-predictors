@@ -175,6 +175,7 @@ def library(
             "digest": source,
             "settings": cfg.model_dump(exclude={"output"}),
             "models": report["models"],
+            "collision_energy": report["collision_energy"],
             "weights": {k: v["weights"] for k, v in report["outputs"].items()},
             "rt_scale": metadata.get(b"scale", b"native").decode(),
             "mobility": "1/K0" if cfg.predictors.im else "absent (zero)",

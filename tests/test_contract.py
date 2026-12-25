@@ -53,7 +53,7 @@ def test_duplicate(tmp_path):
 
 def test_unknown_model():
     with pytest.raises(ValueError, match="unknown model"):
-        predict_splines(example(), model="unispec")
+        predict_splines(example(), model="unknown")
 
 
 def test_invalid_batch():

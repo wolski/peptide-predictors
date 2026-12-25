@@ -28,6 +28,8 @@ peptide-predictors library --fasta proteins.fasta --profile hye --format pioneer
 
 DIA-NN is the default and receives targets only. MuMDIA gets a native precursor and fragment Parquet pair. Pioneer gets a directory with serialized fragments and search indexes. Both native formats include independently predicted decoy spectra. The [CPU image](docs/docker.md) includes Julia and the pinned Pioneer fork. For native installations see the [Pioneer setup and spline example](docs/guide/index.md#pioneer).
 
+Set `"collision_energy": {"mode":"spline"}` in the prediction JSON for native Altimeter curves or fitted Prosit, UniSpec and AlphaPeptDeep curves. MS²PIP HCD2021 supplies constant intensities. The [collision energy guide](docs/guide/index.md#collision-energy) covers fixed output, grid selection, ranking and evaluation without additional inference.
+
 ## Local setup
 
 Install a Python 3.12 environment. The initial install uses GitHub and a package index. For a disconnected machine, use the [offline wheel instructions](docs/models.md#install-the-fork-offline).

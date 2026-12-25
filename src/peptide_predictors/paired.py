@@ -99,11 +99,14 @@ class PairedWriter(ABC):
         target: Path,
         provenance: dict[str, Any],
     ) -> None:
+        energy = provenance["collision_energy"]
         extra = (
-            ["coefficients", "knots"]
-            if self.retain_splines and provenance["models"]["ms2"] == "altimeter"
-            else []
+            ["coefficients", "knots"] if self.retain_splines and energy["kind"] != "fixed" else []
         )
+        rank = "Relative.Intensity"
+        if energy["ranking"] == "area":
+            rank = "energy_score"
+            extra.append(rank)
         peaks = fragments(results, *extra).collect()
         if peaks.height != provenance["fragments"] or any(peaks.null_count().row(0)):
             raise ValueError("native libraries require annotated b/y ions")
@@ -167,7 +170,7 @@ class PairedWriter(ABC):
             ions.select("id", "candidate_id", pl.col("sequence").str.len_chars().alias("length")),
             on="id",
             validate="m:1",
-        ).sort("candidate_id", "Relative.Intensity", descending=[False, True], maintain_order=True)
+        ).sort("candidate_id", rank, descending=[False, True], maintain_order=True)
         if (peaks["Fragment.Series.Number"] >= peaks["length"]).any():
             raise ValueError("fragment ordinal outside peptide")
         provenance.update(

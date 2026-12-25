@@ -46,6 +46,14 @@ class Pioneer(PairedWriter):
 
     def configure(self, cfg: PredictionConfig) -> None:
         super().configure(cfg)
+        grid = cfg.collision_energy.energies
+        if (
+            cfg.collision_energy.mode == "spline"
+            and cfg.predictors.ms2
+            and cfg.predictors.ms2.model not in {"altimeter", "ms2pip-hcd2021"}
+            and (grid[0] > 21 or grid[-1] < 40)
+        ):
+            raise ValueError("Pioneer fitted splines must cover NCE 21 to 40")
         if (cfg.fragments.top_n or 0) > 31 or max(cfg.fragments.charges or [1]) > 3:
             raise ValueError("Pioneer requires top_n <= 31 and fragment charges <= 3")
         cfg.fragments.top_n = cfg.fragments.top_n or 31
@@ -188,4 +196,4 @@ class Pioneer(PairedWriter):
             if not np.allclose(actual, expected, rtol=1e-5, atol=1e-6):
                 raise ValueError("Pioneer spline intensity mismatch after reload")
             provenance["pioneer"]["checked_nce"] = energies.tolist()
-            provenance["normalization"] = "native Altimeter coefficients, ranked at configured NCE"
+            provenance["normalization"] = "native model scale, cubic spline coefficients"

@@ -170,7 +170,7 @@ def splines(
     model_dir: Path | None = None,
     batch_size: int = 128,
 ) -> None:
-    """Predict Altimeter splines from a Parquet table."""
+    """Write native or fitted MS2 splines, or constant intensities for MS²PIP."""
     _single("splines", input, output, model, model_dir, batch_size)
 
 

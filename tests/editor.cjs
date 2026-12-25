@@ -36,6 +36,14 @@ async function test(file, scratch) {
       await page.selectOption("#preset","default");
     }
     await page.selectOption("#model-ms2","unispec");
+    await page.selectOption('[id="collision_energy.mode"]',"spline");
+    await page.fill('[id="collision_energy.grid"]',"20, 29, 26, 40");
+    assert(await save.isDisabled());
+    await page.fill('[id="collision_energy.grid"]',"20, 24, 30, 35, 41");
+    assert(await save.isEnabled());
+    assert.deepEqual((await value()).collision_energy.grid,[20,24,30,35,41]);
+    await page.selectOption('[id="collision_energy.mode"]',"fixed");
+    assert.equal((await value()).collision_energy.grid,null);
     assert(await page.locator('[id="instrument.name"] option[value=Astral]').isDisabled());
     await page.click("[data-page=selection]");
     await page.fill('[id="peptides.min_mass_da"]',"900");

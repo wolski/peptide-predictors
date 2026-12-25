@@ -92,6 +92,35 @@ def _choices(task: str) -> dict[str, Any]:
     return {"enum": [k for k, v in MODELS.items() if task in v["tasks"]]}
 
 
+DEFAULT_GRID = (20.0, 23.0, 26.0, 29.0, 32.0, 35.0, 38.0, 41.0)
+
+
+class CollisionEnergy(Settings):
+    """Fixed by default, except for native Altimeter in Pioneer."""
+
+    mode: Literal["auto", "fixed", "spline"] = "auto"
+    grid: list[Annotated[float, Field(gt=0, lt=100)]] | None = Field(
+        default=None, min_length=4, json_schema_extra={"uniqueItems": True}
+    )
+    ranking: Literal["area", "reference"] = "area"
+    nce: float | None = Field(default=None, gt=0, lt=100)
+    reference_nce: float | None = Field(default=None, gt=0, lt=100)
+
+    @property
+    def energies(self) -> tuple[float, ...]:
+        return tuple(self.grid or DEFAULT_GRID)
+
+    @model_validator(mode="after")
+    def consistent(self) -> Self:
+        if self.mode != "spline" and (self.grid is not None or self.reference_nce is not None):
+            raise ValueError("grid and reference_nce require spline mode")
+        if self.nce is not None and self.mode != "fixed":
+            raise ValueError("collision_energy.nce requires fixed mode")
+        if self.grid and self.grid != sorted(self.grid):
+            raise ValueError("energy grid must be strictly increasing")
+        return self
+
+
 class RT(Settings):
     """Retention prediction in native units or calibrated minutes."""
 
@@ -241,6 +270,7 @@ class PredictionConfig(Settings):
     peptides: Peptides = Field(default_factory=Peptides)
     precursors: Window = Field(default_factory=Window)
     instrument: Instrument = Field(default_factory=Instrument)
+    collision_energy: CollisionEnergy = Field(default_factory=CollisionEnergy)
     predictors: Predictors = Field(
         default_factory=_defaults, json_schema_extra={"default": _defaults().model_dump()}
     )
@@ -266,6 +296,10 @@ class PredictionConfig(Settings):
             raise ValueError("calibration requires deeplc")
         if "ms2" not in tasks and self.fragments != Fragments():
             raise ValueError("fragment settings require an ms2 model")
+        energy = self.collision_energy
+        if "ms2" not in tasks and energy != CollisionEnergy():
+            raise ValueError("collision energy requires an ms2 model")
+        self.instrument.nce = energy.nce or energy.reference_nce or self.instrument.nce
         for task, model in tasks.items():
             limits = capabilities(model, task, self.instrument.name)
             low, high = limits["length"]
@@ -286,6 +320,12 @@ class PredictionConfig(Settings):
             raise ValueError(f"unsupported fragmentation for {model}")
         if (nce := limits["nce"]) and not nce[0] < self.instrument.nce < nce[1]:
             raise ValueError(f"nce must be strictly between {nce[0]} and {nce[1]} for {model}")
+        if self.collision_energy.mode == "spline" and nce:
+            grid = self.collision_energy.energies
+            if not nce[0] < grid[0] < grid[-1] < nce[1]:
+                raise ValueError(f"energy grid outside the range for {model}")
+            if not grid[0] <= self.instrument.nce <= grid[-1]:
+                raise ValueError("reference NCE must be inside the energy grid")
         if set(f.ion_types or []) - set(limits["ions"]):
             raise ValueError(f"unsupported ion_types for {model}")
         if set(f.neutral_losses or []) - set(limits["losses"]):

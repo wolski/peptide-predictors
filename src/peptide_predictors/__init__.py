@@ -7,7 +7,9 @@ import pyarrow as pa
 
 from .alpha import AlphaIM, AlphaMS2, AlphaRT
 from .compomics import DeepLC, IM2Deep
+from .config import CollisionEnergy
 from .core import run
+from .energy import EnergyPredictor, evaluate_intensity
 from .metamorpheus import MetaMorpheus
 from .ms2pip import MS2PIP
 from .prosit import PrositHCD, PrositTOF
@@ -15,7 +17,7 @@ from .ptm import PrositPTM
 from .registry import MODELS
 from .torch_models import Altimeter, AltimeterSplines, Chronologer, UniSpec
 
-__all__ = ["predict_im", "predict_ms2", "predict_rt", "predict_splines"]
+__all__ = ["evaluate_intensity", "predict_im", "predict_ms2", "predict_rt", "predict_splines"]
 _ADAPTERS = {
     "rt": (Chronologer, DeepLC, AlphaRT),
     "ms2": (Altimeter, UniSpec, PrositHCD, PrositTOF, MetaMorpheus, MS2PIP, AlphaMS2),
@@ -26,6 +28,8 @@ _ADAPTERS = {
 
 def _adapter(task: str, name: str, calibration: pa.Table | None = None) -> Any:
     spec = MODELS.get(name)
+    if task == "splines" and spec and task not in spec["tasks"] and "ms2" in spec["tasks"]:
+        return EnergyPredictor(_adapter("ms2", name), CollisionEnergy(mode="spline"), raw=True)
     if not spec or task not in spec["tasks"]:
         raise ValueError(f"unknown model {name!r} for {task}")
     if calibration is not None:
@@ -63,7 +67,7 @@ def predict_splines(
     model_dir: str | Path | None = None,
     batch_size: int = 128,
 ) -> pa.Table:
-    """Return Altimeter's ranked fragments, four coefficients and eight knots per ion."""
+    """Return native or fitted curves, or one intensity for an energy-independent model."""
     return run(precursors, _adapter("splines", model), model_dir, batch_size)
 
 

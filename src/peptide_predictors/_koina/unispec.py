@@ -352,10 +352,17 @@ class UniSpecMath:
         top=200,
         rm_lowmz=True,
         rm_fake=True,
+        ion_indices=None,
     ):
 
         pred /= pred.max(1, keepdims=True)
-        rdinds = np.argsort(pred, axis=-1)[:, -top:]
+        if ion_indices is None:
+            rdinds = np.argsort(pred, axis=-1)[:, -top:]
+        else:
+            # Preserve the full-spectrum normalization above. Evaluate masses
+            # only for structurally eligible ions when there is no top-k cut.
+            top = len(ion_indices)
+            rdinds = np.broadcast_to(ion_indices, (len(pred), top))
         tile = np.tile(np.arange(pred.shape[0])[:, None], [1, top])
         pions = np.array(list(self.dictionary.keys()), dtype=np.object_)[rdinds]
 

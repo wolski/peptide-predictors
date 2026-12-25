@@ -197,18 +197,28 @@ def test_mumdia_pairs(tmp_path):
 
 
 @pytest.mark.models
-@pytest.mark.parametrize("model", ["alphapeptdeep", "altimeter"])
-def test_pioneer_indexes(tmp_path, model):
+@pytest.mark.parametrize(
+    ("model", "mode", "kind"),
+    [
+        ("alphapeptdeep", "auto", "fixed"),
+        ("altimeter", "auto", "native"),
+        ("alphapeptdeep", "spline", "fitted"),
+        ("altimeter", "fixed", "fixed"),
+    ],
+)
+def test_pioneer_indexes(tmp_path, model, mode, kind):
     settings = {
+        "collision_energy": {"mode": mode},
         "predictors": {"rt": {"model": "deeplc"}, "ms2": {"model": model}},
         "fragments": {"ion_types": ["b", "y"], "charges": [1, 2], "top_n": 12, "min_fragments": 2},
     }
     directory, report = _native(tmp_path, "pioneer", settings)
     assert report["mobility"] == "absent"
     assert report["pioneer"]["index_widths_da"] == [5, 10]
-    assert report["pioneer"]["splines"] == (model == "altimeter")
-    assert (directory / "spline_knots.jls").exists() == (model == "altimeter")
-    if model == "altimeter":
+    assert report["collision_energy"]["kind"] == kind
+    assert report["pioneer"]["splines"] == (kind != "fixed")
+    assert (directory / "spline_knots.jls").exists() == (kind != "fixed")
+    if kind != "fixed":
         assert report["pioneer"]["checked_nce"] == [23, 30, 35]
     desc = json.loads((directory / "fragment_indices.json").read_text())
     for item in desc["indexes"]:

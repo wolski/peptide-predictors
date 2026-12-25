@@ -1,6 +1,6 @@
 "use strict";
 const $ = id => document.getElementById(id);
-const {schema, defaults, presets, inventory} = JSON.parse($("data").textContent);
+const {schema, defaults, presets, inventory, grid:defaultGrid} = JSON.parse($("data").textContent);
 const titles = {rt:"Retention time", ms2:"Fragment spectra", im:"Ion mobility"};
 const labels = {
   min_length:"Min length (aa)", max_length:"Max length (aa)", min_mass_da:"Min neutral mass (Da)",
@@ -41,9 +41,21 @@ function field(path, disabled=false) {
   const current = lookup(path);
   let input;
   if (type.enum) {
-    input = select(type.enum.map(k => [k,k]),current,v => put(path,v,true));
+    input = select(type.enum.map(k => [k,k]),current,v => {
+      if (path==="collision_energy.mode") {
+        state.instrument.nce=state.collision_energy.reference_nce ?? state.collision_energy.nce ?? state.instrument.nce;
+        state.collision_energy=structuredClone(defaults.collision_energy);
+      }
+      put(path,v,true);
+    });
     const allowed = key === "name" ? limits("ms2")?.instruments : key === "fragmentation" ? limits("ms2")?.methods : null;
     if (allowed) for (const option of input.options) option.disabled = !allowed.includes(option.value);
+  } else if (key==="grid") {
+    input=el("input");
+    input.type="text";
+    input.placeholder=defaultGrid.join(", ");
+    input.value=current?.join(", ") ?? "";
+    input.oninput=()=>put(path,input.value.trim() ? input.value.split(",").map(Number) : null);
   } else {
     input = el("input");
     input.type = type.type === "string" ? "text" : "number";
@@ -97,7 +109,10 @@ function models(form) {
     label.append(el("small",cap ? cap.length.join("–")+" residues" : "Disabled"));
     const options = spec("predictors."+task+".model").enum.map(k=>[k,k]);
     const input = select([["","Off"],...options],name || "",v => {
-      if (!v && task === "ms2") state.fragments = structuredClone(defaults.fragments);
+      if (!v && task === "ms2") {
+        state.fragments = structuredClone(defaults.fragments);
+        state.collision_energy = structuredClone(defaults.collision_energy);
+      }
       put("predictors."+task,v ? (task === "rt" ? {model:v,calibration:null} : {model:v}) : null,true);
     });
     input.id = label.htmlFor;
@@ -115,9 +130,22 @@ function models(form) {
   if (model("ms2")) {
     form.append(el("h2","Instrument"),el("p","Input columns override these defaults."));
     const grid = el("div",undefined,"grid three"), cap = limits("ms2");
+    const e=state.collision_energy;
+    const energyPath=e.reference_nce!==null ? "collision_energy.reference_nce" : e.nce!==null ? "collision_energy.nce" : "instrument.nce";
     grid.append(field("instrument.name"),field("instrument.fragmentation",cap.methods.length===1 && cap.methods.includes(state.instrument.fragmentation)),
-                field("instrument.nce",!cap.nce));
+                field(energyPath,!cap.nce));
     form.append(grid,el("p",cap.nce ? "NCE must be above "+cap.nce[0]+" and below "+cap.nce[1]+"%." : "This model uses a fixed energy.","help"));
+    const curves=el("div",undefined,"grid");
+    curves.append(field("collision_energy.mode",!cap.nce && e.mode==="auto"));
+    if (e.mode==="spline" && cap.nce) {
+      curves.append(field("collision_energy.ranking"));
+      const points=field("collision_energy.grid");
+      points.classList.add("wide");
+      curves.append(points);
+    }
+    form.append(el("h2","Collision energy"),curves,el("p",!cap.nce ? "Always stores one intensity." :
+      e.mode==="spline" ? "Comma-separated NCE values. Area ranks ions across the grid. Altimeter supplies native curves." :
+      "Auto preserves native Altimeter curves for Pioneer. Fixed stores one intensity per ion.","help"));
   }
   if (model("rt")==="deeplc") {
     const grid = el("div",undefined,"grid");
@@ -218,10 +246,19 @@ function check() {
     if ([p.min_length,p.max_length].some(n=>n && (n<low || n>high))) throw new Error(model(task)+" requires "+low+"–"+high+" residues");
   }
   const c=limits("ms2");
+  const e=state.collision_energy, ref=e.reference_nce ?? e.nce ?? i.nce;
+  if (e.mode!=="spline" && (e.grid || e.reference_nce!==null)) throw new Error("Grid and reference require spline mode");
+  if (e.mode!=="fixed" && e.nce!==null) throw new Error("Explicit collision_energy.nce requires fixed mode");
+  if (!c && JSON.stringify(e)!==JSON.stringify(defaults.collision_energy)) throw new Error("Collision energy requires MS2");
+  if (e.mode==="spline") {
+    const points=e.grid || defaultGrid;
+    if (points.some((v,k)=>k>0 && v<=points[k-1])) throw new Error("Grid must be strictly increasing");
+    if (c?.nce && (points[0]<=c.nce[0] || points.at(-1)>=c.nce[1] || ref<points[0] || ref>points.at(-1))) throw new Error("Check grid range and reference NCE");
+  }
   if (c) {
     if (c.instruments && !c.instruments.includes(i.name)) throw new Error("Choose a compatible instrument for "+model("ms2"));
     if (!c.methods.includes(i.fragmentation)) throw new Error("Choose a compatible fragmentation method");
-    if (c.nce && !(i.nce>c.nce[0] && i.nce<c.nce[1])) throw new Error("NCE outside the model range");
+    if (c.nce && !(ref>c.nce[0] && ref<c.nce[1])) throw new Error("NCE outside the model range");
     if (f.ion_types?.some(x=>!c.ions.includes(x)) || f.charges?.some(x=>x>c.max_z) || f.neutral_losses?.some(x=>!c.losses.includes(x))) throw new Error("Review unsupported ion, charge or loss selections in Fragments");
     if (f.top_n && f.min_fragments>f.top_n) throw new Error("Top N must cover the minimum fragment count");
   } else if (Object.keys(f).some(k=>f[k]!==defaults.fragments[k])) throw new Error("Fragment settings require an MS2 model");

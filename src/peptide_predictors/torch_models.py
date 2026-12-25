@@ -1,4 +1,5 @@
 import platform
+import re
 import sys
 from collections import defaultdict
 from contextlib import contextmanager
@@ -67,6 +68,7 @@ _UNISPEC_BACKEND_LOCK = Lock()
 
 class UniSpec(TorchCPU):
     peak_limit: int | None = 200
+    intact_by = False
     name = "unispec"
     fields = ("charge", "nce", "instrument")
     metadata: ClassVar[dict[str, str]] = {
@@ -114,7 +116,16 @@ class UniSpec(TorchCPU):
         raw = scores.numpy().copy()
         if not np.isfinite(raw).all() or (raw.max(axis=1) <= 0).any():
             raise ValueError("invalid UniSpec spectrum")
-        mz, y, labels = self.math.ToSpec(raw, info, top=self.peak_limit or raw.shape[1])
+        indices = None
+        if self.intact_by and self.peak_limit is None:
+            indices = [
+                i
+                for i, label in enumerate(self.math.dictionary)
+                if re.fullmatch(r"[by]\d+(?:\^\d+)?", label)
+            ]
+        mz, y, labels = self.math.ToSpec(
+            raw, info, top=self.peak_limit or raw.shape[1], ion_indices=indices
+        )
         result = spectrum(ids, rows, labels, mz, y, y != -1)
         indices = np.nonzero(y != -1)[0]
         return result.append_column(

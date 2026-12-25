@@ -29,6 +29,7 @@ from pyteomics.mass import (  # pyright: ignore[reportMissingTypeStubs]
 
 from . import _adapter, core  # pyright: ignore[reportPrivateUsage]
 from .config import Fragments, PredictionConfig, capabilities
+from .energy import EnergyPredictor
 from .ptm import SHIFTS
 from .registry import model_root, verify
 from .torch_models import Altimeter, UniSpec
@@ -187,17 +188,25 @@ def select_fragments(
     starts = np.r_[0, np.flatnonzero(ids[1:] != ids[:-1]) + 1]
     sizes = np.diff(np.r_[starts, len(table)])
     intensity = cast(NDArray[np.float32], table["intensity"].to_numpy())
-    maxima = np.repeat(np.maximum.reduceat(intensity, starts), sizes)
-    relative = np.divide(intensity, maxima, out=np.zeros_like(intensity), where=maxima > 0)
+    score = (
+        cast(NDArray[np.float32], table["energy_score"].to_numpy())
+        if "energy_score" in table.column_names
+        else intensity
+    )
+    maxima = np.repeat(np.maximum.reduceat(score, starts), sizes)
+    relative = np.divide(score, maxima, out=np.zeros_like(score), where=maxima > 0)
     if f.normalization == "base_peak":
+        scale = np.repeat(np.maximum.reduceat(intensity, starts), sizes)
         table = table.set_column(
-            table.column_names.index("intensity"), "intensity", pa.array(relative)
+            table.column_names.index("intensity"),
+            "intensity",
+            pa.array(np.divide(intensity, scale, out=np.zeros_like(intensity), where=scale > 0)),
         )
     group = np.repeat(np.arange(len(starts)), sizes)
     order = np.arange(len(table))
     keep = relative >= (f.min_relative_intensity or 0)
     if f.top_n:
-        order = np.lexsort((-intensity, group))
+        order = np.lexsort((-score, group))
         keep[order] &= np.arange(len(table)) - np.repeat(starts, sizes) < f.top_n
     if f.min_fragments:
         keep &= np.add.reduceat(keep.astype(np.int64), starts)[group] >= f.min_fragments
@@ -254,10 +263,16 @@ def predict(
         for task, name in tasks.items()
     }
     ms2 = adapters.get("ms2")
-    if isinstance(ms2, Altimeter):
-        ms2.retain_splines = retain_splines
     if filtering and isinstance(ms2, (UniSpec, Altimeter)):
         ms2.peak_limit = None
+    if isinstance(ms2, UniSpec):
+        ms2.intact_by = (
+            bool(cfg.fragments.ion_types)
+            and set(cfg.fragments.ion_types or []) <= {"b", "y"}
+            and cfg.fragments.neutral_losses == []
+        )
+    if ms2 is not None:
+        adapters["ms2"] = EnergyPredictor(ms2, cfg.collision_energy, pioneer=retain_splines)
     size = cfg.runtime.batch_size
     prepared = {k: core.validate(selected, a, size) for k, a in adapters.items()}
     verified = {name: verify(name, model_dir) for name in set(tasks.values())}
@@ -267,6 +282,7 @@ def predict(
         "selected_rows": len(selected),
         "excluded": excluded,
         "models": tasks,
+        "collision_energy": adapters["ms2"].info if ms2 is not None else None,
         "model_dir": str(model_root(model_dir).resolve()),
         "dry_run": dry_run,
     }
