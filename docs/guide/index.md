@@ -113,7 +113,7 @@ peaks = pq.read_table("results/ms2.parquet")
 at_27 = evaluate_intensity(peaks, 27)
 ```
 
-Fixed spectra return their saved values for any valid NCE. Fitted curves reject extrapolation outside the training grid. The Pioneer writer keeps the curves. DIA-NN and MuMDIA store only the selected reference intensity, normalized per precursor. Save the prediction table separately if you need the curves for subsequent use.
+Fixed spectra return their saved values for any valid NCE. Fitted curves reject extrapolation outside the training grid. The Pioneer writer keeps the curves. DIA-NN and MuMDIA store only the selected reference intensity, normalized per precursor. Ordinary FASTA builds save the reusable library alongside the engine output.
 
 ## Spectral libraries
 
@@ -122,13 +122,50 @@ Use `peptide-predictors library --fasta proteins.fasta --profile hye --format di
 | Option | Role |
 |---|---|
 | `--profile` | Select a digest, including charges and modifications. The HYE profile uses trypsin, 7–30 residues, fixed carbamidomethyl C, charges 2 and 3, and precursor m/z 390–1010 |
-| `--config` | Supply prediction JSON. Defaults are DeepLC, AlphaPeptDeep and IM2Deep with Orbitrap fragment selection. RT and MS2 are required. Model filters can further reduce the digest |
-| `--format` | Choose `diann` (default), `mumdia` or `pioneer` independently of the digest. For example, `--profile mumdia` selects digestion settings and leaves the output format unchanged |
+| `--config` | Supply prediction JSON. FASTA defaults are DeepLC, Altimeter and IM2Deep with Orbitrap fragment selection. RT and MS2 are required. Model filters can further reduce the digest |
+| `--format` | Choose `diann` (default), `mumdia`, `pioneer` or `parquet` independently of the digest. For example, `--profile mumdia` selects digestion settings and leaves the output format unchanged |
 | `--out-lib` | Set a new file for DIA-NN or a new directory for MuMDIA or Pioneer |
 
 The default digest without a profile uses trypsin, zero missed cleavages, length 7–50, charges 2 and 3 and no automatic modifications. Use the help for charge, neutral mass, peptide length, modification and m/z limits. Supply both charge limits together. Choose a digest compatible with the models. Command-line fragment m/z limits override JSON.
 
-The producer keeps ProForma ions and eligible protein origins. Each library records the model versions and hashes, settings, counts and RT scale. DeepLC is uncalibrated unless supplied with references. Full paired library assembly holds predicted peaks in memory. Allow space for both targets and decoys, intermediate files and the final library.
+The producer keeps ProForma ions and eligible protein origins. Each library records the model versions and hashes, settings, counts and RT scale. DeepLC is uncalibrated unless supplied with references. Precursor metadata stays in memory. Fragment selection streams complete spectrum groups. Paired writers use temporary disk space for ordering. Allow space for both targets and decoys, intermediate files and the final library.
+
+
+### Build once and change energy offline
+
+The default FASTA workflow uses DeepLC, Altimeter and IM2Deep. To use the former AlphaPeptDeep default, add `--ms2-model alphapeptdeep`. An explicit JSON model still takes effect. The raw `predict` command keeps its existing defaults. In the offline editor, choose **Library · Altimeter** and open **Runtime** for the FASTA options.
+
+```sh
+peptide-predictors library --fasta proteins.fasta --profile hye \
+  --format parquet --prepare-for mumdia --prepare-for pioneer --out-lib predictions
+peptide-predictors export --lib predictions --format diann --nce 27 --out-lib n27.speclib.parquet
+peptide-predictors export --lib predictions --format mumdia --nce 30 --out-lib paired30
+peptide-predictors export --lib predictions --format pioneer --nce 30 --out-lib native.poin
+```
+
+Targets are always available to DIA-NN. A paired writer requires its own predicted decoys. Request each one at build time with `--prepare-for`. Choosing an engine at build time includes that engine automatically. For an engine build, the reusable directory is `<out-lib>.library`. If export fails after the reusable directory is published, retry with `export --lib` using that directory. A Parquet-only build uses exactly the directory named by `--out-lib`.
+
+The reusable format stores ProForma ions, target and decoy roles, pair IDs and shared spectrum IDs in `ions.parquet`. Protein and digestion mappings are in `proteins.parquet`, `origins.parquet` and `occurrences.parquet`. Each row of `fragments.parquet` holds a spectrum ID, source order, annotation, product m/z, ion information and four Float32 coefficients or one intensity. The shared knots live in the versioned `manifest.json` alongside file checksums, weight hashes, settings and exclusions. Only supported b/y candidates with intact, water-loss or ammonia-loss annotations enter the reusable library.
+
+`export` reads the directory without FASTA or model weights. It verifies the files, evaluates the selected energy and reapplies fragment limits, ranking and base-peak normalization. Override `--min-fr-mz`, `--max-fr-mz`, `--top-n`, `--min-fragments` or `--min-relative-intensity` without new predictions. Use a destination outside the source directory.
+
+| MS2 predictor | Default library build | `--fast` |
+|---|---|---|
+| Altimeter | Retain native cubic curves from one pass | Evaluate once at the requested NCE |
+| Prosit, AlphaPeptDeep and UniSpec | Fit four coefficients on the shared eight knots using NCE 20, 26, 35 and 41 | Predict only the requested NCE |
+| MS²PIP HCD2021 | One spectrum independent of NCE | Same fixed spectrum |
+
+The four sampling points are provisional. NCE 30 is evaluated from the fitted curve without an additional model call. Fits reject extrapolation. Use a strictly increasing, full-rank grid starting at 20 and ending at 41 to sample more densely. For example, the following JSON requests eight evaluations and both decoy sets.
+
+```json
+{
+  "predictors": {"rt": {"model": "deeplc"}, "ms2": {"model": "prosit-2020-hcd"}, "im": {"model": "im2deep"}},
+  "library": {"prepare_for": ["mumdia", "pioneer"]},
+  "collision_energy": {"mode": "spline", "grid": [20, 23, 26, 29, 32, 35, 38, 41]}
+}
+```
+
+For one direct engine output, add `--fast` or set `"library": {"fast": true}`. This skips fitting and reusable storage, and rejects an explicit fit grid, extra decoy sets or Parquet-only output. To **save** a single-energy prediction, use `--format parquet` and `"collision_energy": {"mode":"fixed","nce":29}` without `--fast`. A saved spectrum from an energy-dependent model can only be exported at its original NCE. MS²PIP remains independent of energy.
 
 ### DIA-NN
 
@@ -163,7 +200,7 @@ julia --startup-file=no --project="$PIONEER_PROJECT" -e 'using Pkg; Pkg.instanti
 
 Run with Julia 1.12.5 on PATH and keep `PIONEER_PROJECT` set for native use. The CLI calls the fork locally for seeded residue shuffling, partner indexing and native serialization. No Koina connection is required. Search with the same fork and Julia version. The writer reopens both the 5 Da and 10 Da main and presearch indexes through SearchDIA before publication.
 
-Use fully specific digestion. Pioneer's compact representation holds precursor charges up to 7, fragment charges up to 3, ranks up to 31 and positions up to 63. The selected model can have tighter restrictions. The default MS2 model produces fixed intensities. To preserve Altimeter splines, stage the Altimeter and Chronologer packs and use this prediction JSON with `--config`.
+Use fully specific digestion. Pioneer's compact representation holds precursor charges up to 7, fragment charges up to 3, ranks up to 31 and positions up to 63. The selected model can have tighter restrictions. Altimeter curves are retained by default. To use Chronologer for RT, stage the Altimeter and Chronologer packs and supply this JSON with `--config`.
 
 ```json
 {

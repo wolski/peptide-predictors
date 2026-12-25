@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import math
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -125,6 +125,29 @@ def validate(table: pa.Table, adapter: Any, batch_size: int) -> Prepared:
     return rows, peptides
 
 
+def predict_batches(
+    table: pa.Table,
+    adapter: Any,
+    batch_size: int,
+    prepared: Prepared,
+    path: Path,
+    order: np.ndarray | None,
+) -> Iterator[pa.Table]:
+    """Load a verified model once and yield complete precursor groups."""
+    rows, peptides = prepared
+    ids = table["id"]
+    if order is not None:
+        peptides = [peptides[i] for i in order]
+        rows = [rows[i] for i in order]
+        ids = ids.take(order)
+
+    with adapter.open(path) as infer:
+        for i in range(0, len(rows), batch_size):
+            batch = slice(i, i + batch_size)
+            result = adapter.predict(infer, peptides[batch], rows[batch], ids.slice(i, batch_size))
+            yield result
+
+
 def execute(
     table: pa.Table,
     adapter: Any,
@@ -135,21 +158,10 @@ def execute(
     transform: Callable[[pa.Table], pa.Table] | None = None,
 ) -> pa.Table:
     """Execute a validated task with its verified weights."""
-    rows, peptides = prepared
     path, members = verified
-    ids = table["id"]
-    order = _length_order(adapter, peptides, sort_by_length)
-    if order is not None:
-        peptides = [peptides[i] for i in order]
-        rows = [rows[i] for i in order]
-        ids = ids.take(order)
-
-    results = []
-    with adapter.open(path) as infer:
-        for i in range(0, len(rows), batch_size):
-            batch = slice(i, i + batch_size)
-            result = adapter.predict(infer, peptides[batch], rows[batch], ids.slice(i, batch_size))
-            results.append(transform(result) if transform else result)
+    order = _length_order(adapter, prepared[1], sort_by_length)
+    batches = predict_batches(table, adapter, batch_size, prepared, path, order)
+    results = [transform(batch) if transform else batch for batch in batches]
     info = {
         "model": adapter.name,
         "schema_version": "1",

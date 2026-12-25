@@ -23,13 +23,16 @@ def _basis(knots: NDArray[Any], energies: ArrayLike) -> NDArray[np.float64]:
     return cubic_basis(np.broadcast_to(knots, (np.size(energies), 8)), np.asarray(energies, float))
 
 
+NATIVE_KNOTS = np.array([6, 13, 21.974304, 25.269434, 33.012802, 39.290993, 48, 55])
+
+
 class SplineFit:
     """Precompute the least-squares projections for a shared cubic basis."""
 
     def __init__(self, grid: tuple[float, ...]):
         self.grid = tuple(grid)
         # Use the pinned Altimeter knot spacing, affinely scaled for other grids.
-        native = np.array([6, 13, 21.974304, 25.269434, 33.012802, 39.290993, 48, 55])
+        native = NATIVE_KNOTS
         self.knots = (grid[0] + (native - 20) * (grid[-1] - grid[0]) / 21).astype(np.float32)
         self.design = _basis(self.knots, grid)
         if not np.isfinite(self.design).all() or np.linalg.cond(self.design) > 1e6:

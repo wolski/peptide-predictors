@@ -3,24 +3,26 @@
 from __future__ import annotations
 
 import json
-import os
 import subprocess
 import sys
 from contextlib import redirect_stdout
 from dataclasses import dataclass, fields
-from importlib.metadata import version
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Annotated, Any, Literal
+from typing import Annotated, Literal
 
-import pyarrow.parquet as pq
+import polars as pl
 from cyclopts import Parameter
 
-from .config import PredictionConfig, load_config, preset
+from .config import CollisionEnergy, PredictionConfig, capabilities, load_config, preset
+from .core import check_nce
 from .diann import Diann
+from .energy import fitter
+from .generation import generate
 from .mumdia import MuMDIA
 from .pioneer import Pioneer
-from .workflow import predict
+from .spectral import Spectra, checksum, publish
+from .workflow import _threads
 
 
 @dataclass(frozen=True)
@@ -98,107 +100,279 @@ def _producer(*args: str | Path) -> str:
     return result.stdout
 
 
+Engine = Literal["diann", "mumdia", "pioneer"]
+Format = Literal["parquet", "diann", "mumdia", "pioneer"]
+WRITERS = {"diann": Diann, "mumdia": MuMDIA, "pioneer": Pioneer}
+LIBRARY_GRID = (20.0, 26.0, 35.0, 41.0)
+
+
+def _available(path: Path) -> None:
+    if path.exists() or path.is_symlink():
+        raise FileExistsError(f"output already exists: {path}")
+
+
+def _resolve(
+    config: Path | None,
+    engine: Format,
+    fast: bool,
+    ms2_model: str | None,
+    nce: float | None,
+    prepare_for: list[str] | None,
+    min_fr_mz: float | None,
+    max_fr_mz: float | None,
+) -> PredictionConfig:
+    cfg = load_config(config.read_text(encoding="utf-8")) if config else PredictionConfig()
+    if not cfg.predictors.rt or not cfg.predictors.ms2:
+        raise ValueError("a spectral library requires both RT and MS2 models")
+    if "predictors" not in cfg.model_fields_set:
+        cfg.predictors.ms2.model = "altimeter"
+    if ms2_model is not None:
+        cfg.predictors.ms2.model = ms2_model
+    model = cfg.predictors.ms2.model
+    limits = capabilities(model, "ms2", cfg.instrument.name)
+    if "fragments" not in cfg.model_fields_set:
+        cfg.fragments = preset("orbitrap").fragments
+        cfg.fragments.charges = list(range(1, min(2, limits["max_z"]) + 1))
+    if min_fr_mz is not None:
+        cfg.fragments.min_mz = min_fr_mz
+    if max_fr_mz is not None:
+        cfg.fragments.max_mz = max_fr_mz
+    cfg.library.fast = fast or cfg.library.fast
+    requested = prepare_for or cfg.library.prepare_for
+    if cfg.library.fast and (
+        engine == "parquet" or set(requested) - {engine} or cfg.collision_energy.grid
+    ):
+        raise ValueError("--fast requires one engine output without a fit grid or extra decoys")
+    if engine != "parquet" and engine not in requested:
+        requested = [*requested, engine]
+    cfg.library.prepare_for = requested or ["diann"]
+    e = cfg.collision_energy
+    if nce is not None:
+        cfg.instrument.nce = nce
+    if cfg.library.fast or e.mode == "fixed" or not limits["nce"]:
+        cfg.collision_energy = CollisionEnergy(mode="fixed", nce=cfg.instrument.nce)
+    else:
+        grid = e.grid or list(LIBRARY_GRID)
+        if model != "altimeter":
+            if (grid[0], grid[-1]) != (20, 41):
+                raise ValueError(
+                    "library fit grid must span NCE 20 to 41 for the shared Altimeter basis"
+                )
+            fitter(tuple(grid))
+        else:
+            # A native curve has no fitting points. Include the reference in the ranking interval.
+            grid = sorted(set([*grid, cfg.instrument.nce]))
+        cfg.collision_energy = CollisionEnergy(
+            mode="spline",
+            grid=grid,
+            reference_nce=cfg.instrument.nce,
+            ranking=e.ranking if "pioneer" in cfg.library.prepare_for else "reference",
+        )
+    if engine != "parquet":
+        WRITERS[engine]().configure(cfg)
+    if set(cfg.fragments.ion_types or []) - {"b", "y"}:
+        raise ValueError("library writers support only b/y ions")
+    return PredictionConfig.model_validate(cfg.model_dump())
+
+
+def _write_engine(
+    source: Spectra,
+    engine: Engine,
+    dest: Path,
+    cfg: PredictionConfig,
+    stage: Path,
+    origin: Path | None,
+) -> dict:
+    writer = WRITERS[engine]()
+    writer.configure(cfg)
+    meta = source.meta
+    if engine != "diann" and engine not in meta["prepared_for"]:
+        raise ValueError(f"missing {engine} decoys: rebuild with --prepare-for {engine}")
+    rows = source.ions.filter(pl.col("role").is_in(["target", engine]))
+    if engine != "diann":
+        rows = rows.filter(pl.len().over("pair") == 2)
+    if rows.is_empty():
+        raise ValueError("no complete precursor groups for export")
+    if rows["id"].n_unique() != len(rows) or any(rows.null_count().row(0)):
+        raise ValueError("empty values or duplicate precursor IDs")
+    if not rows["rt"].is_finite().all():
+        raise ValueError("invalid retention times")
+    if cfg.predictors.im and any(
+        not rows[key].is_finite().all() or rows[key].min() <= 0 for key in ("ccs", "predicted_im")
+    ):
+        raise ValueError("invalid mobility")
+    request = stage / "selected-ions.parquet"
+    rows.with_columns((pl.col("role") != "target").alias("decoy")).write_parquet(request)
+    output = stage / "projected.parquet"
+    _producer("convert-precursors", request, "--format", engine, "--out", output)
+    projected = pl.read_parquet(output, glob=False)
+    nce = cfg.instrument.nce
+    area = (
+        writer.retain_splines
+        and cfg.collision_energy.ranking == "area"
+        and meta["collision_energy"]["kind"] != "fixed"
+    )
+    info = dict(meta["collision_energy"], ranking="area" if area else "reference")
+    detail = {k: v for k, v in meta.items() if k not in {"files", "library_version"}}
+    detail.update(
+        format=engine,
+        settings=cfg.model_dump(exclude={"output"}),
+        collision_energy=info,
+        normalization="base peak per retained precursor",
+        unpairable_targets=meta["targets"] - rows.height // 2 if engine != "diann" else 0,
+    )
+    if origin is not None:
+        detail.update(library=str(origin), library_sha256=checksum(origin / "manifest.json"))
+    peaks = source.selected(projected, cfg.fragments, nce, area=area)
+    pending = stage / "output"
+    writer.write(source.dataset, projected, peaks, pending, detail)
+    publish(pending, dest)
+    return detail
+
+
+def export(
+    *,
+    lib: Path,
+    format: Engine,
+    out_lib: Path,
+    nce: float | None = None,
+    min_fr_mz: float | None = None,
+    max_fr_mz: float | None = None,
+    top_n: int | None = None,
+    min_fragments: int | None = None,
+    min_relative_intensity: float | None = None,
+) -> None:
+    """Export saved library predictions offline. Never load models or digest the FASTA."""
+    WRITERS[format]().validate(out_lib)
+    _available(out_lib)
+    if out_lib.resolve().is_relative_to(lib.resolve()):
+        raise ValueError("export outside the read-only source library")
+    try:
+        source = Spectra.read(lib)
+        cfg = PredictionConfig.model_validate(source.meta["settings"])
+        changes = {
+            "min_mz": min_fr_mz,
+            "max_mz": max_fr_mz,
+            "top_n": top_n,
+            "min_fragments": min_fragments,
+            "min_relative_intensity": min_relative_intensity,
+        }
+        cfg.fragments = cfg.fragments.model_copy(
+            update={k: v for k, v in changes.items() if v is not None}
+        )
+        if nce is not None:
+            check_nce(nce)
+            cfg.instrument.nce = nce
+            e = cfg.collision_energy
+            if e.mode == "spline":
+                e.reference_nce = nce
+                if source.meta["collision_energy"]["kind"] == "native":
+                    e.grid = sorted(set([*e.energies, nce]))
+            else:
+                e.nce = nce
+        cfg = PredictionConfig.model_validate(cfg.model_dump())
+        out_lib.parent.mkdir(parents=True, exist_ok=True)
+        with TemporaryDirectory(dir=out_lib.parent) as tmp:
+            report = _write_engine(source, format, out_lib, cfg, Path(tmp), lib)
+    except (KeyError, IndexError, TypeError, pl.exceptions.PolarsError) as exc:
+        raise ValueError(f"invalid spectral library: {exc}") from exc
+    print(json.dumps({"out_lib": str(out_lib), **report}, indent=2))
+
+
 def library(
     *,
     fasta: list[Path],
     out_lib: Path | None = None,
-    format: Literal["diann", "mumdia", "pioneer"] = "diann",
+    format: Format = "diann",
     digestion: Annotated[Digestion, Parameter(name="*")] = Digestion(),
     config: Path | None = None,
     model_dir: Path | None = None,
+    ms2_model: str | None = None,
+    nce: float | None = None,
+    fast: bool = False,
+    prepare_for: list[Engine] | None = None,
     min_fr_mz: float | None = None,
     max_fr_mz: float | None = None,
     predictor: bool = True,
     gen_spec_lib: bool = True,
     dry_run: bool = False,
 ) -> None:
-    """Digest FASTA and build a DIA-NN, MuMDIA or Pioneer library offline.
+    """Digest FASTA and build reusable predictions or an engine-specific library.
 
     Args:
-        fasta: Protein FASTA input. Repeat for multiple files.
-        out_lib: New .parquet file for DIA-NN, directory for MuMDIA, or .poin folder for Pioneer.
-        format: Library writer, independent of the digestion profile. Pioneer uses PIONEER_PROJECT.
-        config: Prediction JSON. Defaults to Orbitrap fragment settings and Lumos HCD.
-        model_dir: Directory of verified external weights.
-        min_fr_mz: Override minimum fragment m/z.
-        max_fr_mz: Override maximum fragment m/z.
-        predictor: Predict spectra and RT (implicit).
-        gen_spec_lib: Generate the requested library (implicit).
-        dry_run: Count precursors without loading models or creating output.
+        fasta: Protein FASTA. Repeat for multiple files.
+        out_lib: New output path. Engine builds also retain OUT.library unless fast.
+        format: DIA-NN, MuMDIA, Pioneer or only the reusable Parquet directory.
+        config: JSON prediction and library settings.
+        model_dir: Verified local model pack.
+        ms2_model: Fragment predictor. Defaults to Altimeter.
+        nce: Normalized collision energy for the exported spectrum.
+        fast: Direct single-energy build. Skip intermediate persistence.
+        prepare_for: Also prepare this engine's decoys. Repeat for multiple engines.
+        dry_run: Resolve sampling and precursor counts without opening models.
     """
     if not predictor or not gen_spec_lib:
         raise ValueError("library requires prediction and spectral-library generation")
-    cfg = (
-        load_config(config.read_text(encoding="utf-8"))
-        if config
-        else PredictionConfig(fragments=preset("orbitrap").fragments)
-    )
-    if not cfg.predictors.rt or not cfg.predictors.ms2:
-        raise ValueError("a spectral library requires both RT and MS2 models")
-    if min_fr_mz is not None:
-        cfg.fragments.min_mz = min_fr_mz
-    if max_fr_mz is not None:
-        cfg.fragments.max_mz = max_fr_mz
-    writer = {"diann": Diann, "mumdia": MuMDIA, "pioneer": Pioneer}[format]()
-    writer.configure(cfg)
-    cfg = PredictionConfig.model_validate(cfg.model_dump())
-    fasta_args = [item for path in fasta for item in ("--fasta", str(path))]
-    args = ["precursors", *fasta_args, *digestion.arguments()]
+    cfg = _resolve(config, format, fast, ms2_model, nce, prepare_for, min_fr_mz, max_fr_mz)
+    args = [
+        "precursors",
+        *[v for path in fasta for v in ("--fasta", str(path))],
+        *digestion.arguments(),
+    ]
     if dry_run:
-        print(_producer(*args, "--dry-run").strip())
+        data = json.loads(_producer(*args, "--dry-run"))
+        grid = cfg.collision_energy.grid
+        model = cfg.predictors.enabled()["ms2"]
+        print(
+            json.dumps(
+                {
+                    **data,
+                    "library": cfg.library.model_dump(),
+                    "models": cfg.predictors.enabled(),
+                    "nce": cfg.instrument.nce,
+                    "fit_grid": grid if model != "altimeter" else None,
+                    "ms2_evaluations_per_precursor": len(grid)
+                    if grid and model != "altimeter"
+                    else 1,
+                }
+            )
+        )
         return
     if out_lib is None:
         raise ValueError("--out-lib is required")
-    writer.validate(out_lib)
-    if out_lib.exists() or out_lib.is_symlink():
-        raise FileExistsError(f"output already exists: {out_lib}")
+    if format != "parquet":
+        WRITERS[format]().validate(out_lib)
+    _available(out_lib)
+    stored = out_lib if format == "parquet" else Path(str(out_lib) + ".library")
+    if not cfg.library.fast:
+        _available(stored)
     out_lib.parent.mkdir(parents=True, exist_ok=True)
-    with TemporaryDirectory(dir=out_lib.parent) as tmp:
-        stage = Path(tmp)
+    with (
+        TemporaryDirectory(dir=out_lib.parent) as temp,
+        redirect_stdout(sys.stderr),
+        _threads(cfg.runtime.threads),
+    ):
+        stage = Path(temp)
         dataset = stage / "dataset"
-        source = json.loads(_producer(*args, "--out", dataset))
-        if not source["counts"]["precursors"]:
+        digest = json.loads(_producer(*args, "--out", dataset))
+        if not digest["counts"]["precursors"]:
             raise ValueError("FASTA selection yielded no precursors")
-        stats: dict[str, Any] = {"format": format}
-        inputs = writer.prepare(dataset, stage, stats)
-        projected = stage / "projected.parquet"
-        _producer("convert-precursors", inputs, "--format", format, "--out", projected)
-        results = stage / "predictions"
-        cfg.output.directory = str(results)
-        with redirect_stdout(sys.stderr):
-            report = predict(inputs, cfg, model_dir=model_dir, retain_splines=writer.retain_splines)
-        metadata = pq.ParquetFile(results / "rt.parquet").schema_arrow.metadata or {}
-        provenance = {
-            **stats,
-            "version": version("peptide-predictors"),
-            "protein_fasta_version": version("protein-fasta"),
-            "digest": source,
-            "settings": cfg.model_dump(exclude={"output"}),
-            "models": report["models"],
-            "collision_energy": report["collision_energy"],
-            "weights": {k: v["weights"] for k, v in report["outputs"].items()},
-            "rt_scale": metadata.get(b"scale", b"native").decode(),
-            "mobility": "1/K0" if cfg.predictors.im else "absent (zero)",
-            "normalization": "base peak per retained precursor",
-            "excluded": report["excluded"],
-            "precursors": report["outputs"]["rt"]["rows"],
-            "fragments": report["outputs"]["ms2"]["rows"],
-        }
-        pending = stage / "output"
-        writer.write(dataset, projected, results, pending, provenance)
-        if pending.is_file():
-            os.link(pending, out_lib)
-        else:
-            # Reserve the final name exclusively. Publish the manifest last.
-            out_lib.mkdir()
-            moved: list[Path] = []
+        source = generate(dataset, digest, cfg, model_dir, stage)
+        if not cfg.library.fast:
+            source.save(stage / "library")
+            publish(stage / "library", stored)
+            source = Spectra.read(stored)
+        report = source.meta
+        if format != "parquet":
             try:
-                for item in sorted(pending.iterdir(), key=lambda p: p.name == "manifest.json"):
-                    os.link(item, out_lib / item.name)
-                    moved.append(out_lib / item.name)
-            except OSError:
-                for path in moved:
-                    path.unlink()
-                out_lib.rmdir()
+                report = _write_engine(
+                    source, format, out_lib, cfg, stage, None if cfg.library.fast else stored
+                )
+            except Exception:
+                if not cfg.library.fast:
+                    print(
+                        f"Reusable library preserved at {stored}. Retry with export --lib {stored}.",
+                        file=sys.stderr,
+                    )
                 raise
-    print(json.dumps({"out_lib": str(out_lib), **provenance}, indent=2))
+    print(json.dumps({"out_lib": str(out_lib), **report}, indent=2))

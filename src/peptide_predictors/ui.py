@@ -57,11 +57,13 @@ def _inventory(model_dir: Path | None) -> dict[str, Any]:
 
 def write_editor(output: Path | None = None, model_dir: Path | None = None) -> Path:
     """Write one self-contained file, with local availability at generation time."""
+    library = PredictionConfig(fragments=preset("orbitrap").fragments).model_dump()
+    library["predictors"]["ms2"]["model"] = "altimeter"
     data = {
         "grid": DEFAULT_GRID,
         "schema": PredictionConfig.model_json_schema(),
         "defaults": PredictionConfig().model_dump(),
-        "presets": {k: preset(k).model_dump() for k in get_args(Preset)},
+        "presets": {"library": library, **{k: preset(k).model_dump() for k in get_args(Preset)}},
         "inventory": _inventory(model_dir),
     }
     base = Path(__file__).parent

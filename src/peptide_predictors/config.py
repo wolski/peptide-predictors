@@ -263,8 +263,19 @@ def _defaults() -> Predictors:
     return Predictors(rt=RT(model="deeplc"), ms2=MS2(model="alphapeptdeep"), im=IM(model="im2deep"))
 
 
+class LibraryOptions(Settings):
+    """Settings used by FASTA library builds only."""
+
+    prepare_for: list[Literal["diann", "mumdia", "pioneer"]] = Field(
+        default=[], json_schema_extra={"uniqueItems": True}
+    )
+    fast: bool = False
+
+
 class PredictionConfig(Settings):
     """Offline peptide prediction from a precursor table. Omitted filters are disabled."""
+
+    library: LibraryOptions = Field(default_factory=LibraryOptions)
 
     schema_version: Literal[1] = 1
     peptides: Peptides = Field(default_factory=Peptides)

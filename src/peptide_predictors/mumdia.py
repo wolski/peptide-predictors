@@ -4,7 +4,6 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
-import numpy as np
 import polars as pl
 import pyarrow as pa
 import pyarrow.parquet as pq
@@ -72,28 +71,31 @@ _TYPES = {
 }
 
 
-def _write(frame: pl.DataFrame, path: Path, *, nullable: bool) -> None:
-    schema = pa.schema([pa.field(name, _TYPES[name], nullable) for name in frame.columns])
+def _write(frame: pl.LazyFrame, path: Path, *, nullable: bool) -> None:
+    schema = pa.schema(
+        [pa.field(name, _TYPES[name], nullable) for name in frame.collect_schema().names()]
+    )
     with pq.ParquetWriter(path, schema, compression="zstd") as writer:
-        for chunk in frame.iter_slices(262144):
+        for chunk in frame.collect_batches(chunk_size=262144):
             writer.write_table(chunk.to_arrow().cast(schema))
 
 
-def _cardinality(peaks: pl.DataFrame) -> pl.Series:
-    """MuMDIA counts distinct target precursors per bin, also for decoy lookups."""
+def _cardinality(peaks: pl.LazyFrame) -> pl.LazyFrame:
+    """Distinct target precursors in each global 0.01 Da bin, including decoy lookups."""
     bins = (
-        np.rint(peaks["Product.Mz"].to_numpy().astype(np.float32) * np.float32(100))
+        (pl.col("Product.Mz").cast(pl.Float32) * pl.lit(100, dtype=pl.Float32))
+        .round(0)
         .clip(0, 999999)
-        .astype(np.int32)
+        .cast(pl.Int32)
     )
-    candidate = pl.col("candidate_id")
-    return peaks.select(
-        candidate.filter(candidate % 2 == 0)
+    return peaks.with_columns(
+        pl.col("candidate_id")
+        .filter(pl.col("candidate_id") % 2 == 0)
         .n_unique()
-        .over(pl.Series("bin", bins))
+        .over(bins)
         .cast(pl.Int32)
         .alias("cardinality")
-    ).to_series()
+    )
 
 
 class MuMDIA(PairedWriter):
@@ -108,7 +110,7 @@ class MuMDIA(PairedWriter):
         self,
         dataset: Path,
         ions: pl.DataFrame,
-        peaks: pl.DataFrame,
+        peaks: pl.LazyFrame,
         target: Path,
         provenance: dict[str, Any],
     ) -> None:
@@ -155,7 +157,7 @@ class MuMDIA(PairedWriter):
             pl.col("Genes").alias("genes"),
         )
         charge = pl.col("Fragment.Charge")
-        fragments = peaks.select(
+        fragments = _cardinality(peaks).select(
             "candidate_id",
             pl.col("Product.Mz").cast(pl.Float64).alias("mz"),
             pl.col("Relative.Intensity").cast(pl.Float32).alias("predicted_intensity"),
@@ -167,8 +169,8 @@ class MuMDIA(PairedWriter):
             pl.col("Fragment.Type").alias("ion_type"),
             pl.col("Fragment.Series.Number").cast(pl.Int32).alias("ordinal"),
             charge.cast(pl.Int32).alias("frag_charge"),
-            _cardinality(peaks),
+            "cardinality",
         )
-        _write(precursors, target / "lib_precursors.parquet", nullable=True)
+        _write(precursors.lazy(), target / "lib_precursors.parquet", nullable=True)
         _write(fragments, target / "lib_fragments.parquet", nullable=False)
         provenance["pairing"] = "reverse keeping C terminus, I/L collision checks, shared RT and IM"

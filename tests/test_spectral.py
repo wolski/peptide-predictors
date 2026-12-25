@@ -1,0 +1,188 @@
+"""Offline data and command contracts. These tests never load a predictive model."""
+
+import json
+
+import numpy as np
+import polars as pl
+import pytest
+
+from peptide_predictors.cli import main
+from peptide_predictors.config import Fragments
+from peptide_predictors.energy import NATIVE_KNOTS
+from peptide_predictors.spectral import (
+    FILES,
+    Curve,
+    Scalar,
+    Spectra,
+    _scan,
+    candidates,
+    checksum,
+    publish,
+    select,
+)
+
+
+def test_library_options(tmp_path, capsys):
+    path = tmp_path / "tiny.fasta"
+    path.write_text(">sp|P1|ONE_HUMAN\nAAAACLDKWGDIEFPPPFGR\n")
+    cmd = ["library", "--fasta", str(path), "--profile", "hye", "--dry-run"]
+
+    def dry(*args):
+        main([*cmd, *args])
+        return json.loads(capsys.readouterr().out)
+
+    default = dry()
+    assert default["models"]["ms2"] == "altimeter" and default["ms2_evaluations_per_precursor"] == 1
+    grid = dry("--ms2-model", "prosit-2020-hcd", "--nce", "30", "--prepare-for", "mumdia")
+    assert grid["fit_grid"] == [20, 26, 35, 41]
+    assert grid["ms2_evaluations_per_precursor"] == 4
+    assert grid["nce"] == 30 and set(grid["library"]["prepare_for"]) == {"diann", "mumdia"}
+    assert dry("--ms2-model", "prosit-2020-hcd", "--fast")["ms2_evaluations_per_precursor"] == 1
+    assert dry("--ms2-model", "ms2pip-hcd2021")["fit_grid"] is None
+    config = tmp_path / "eight.json"
+    config.write_text(
+        json.dumps(
+            {
+                "predictors": {"rt": {"model": "deeplc"}, "ms2": {"model": "alphapeptdeep"}},
+                "library": {"prepare_for": ["pioneer", "mumdia"]},
+                "collision_energy": {"mode": "spline", "grid": [20, 23, 26, 29, 32, 35, 38, 41]},
+            }
+        )
+    )
+    assert dry("--config", str(config), "--format", "parquet")["ms2_evaluations_per_precursor"] == 8
+    for flags in (
+        ["--config", str(config), "--fast"],
+        ["--fast", "--format", "parquet"],
+        ["--ms2-model", "prosit-2020-hcd", "--nce", "16"],
+        ["--fast", "--prepare-for", "pioneer"],
+        ["--ms2-model", "bad"],
+    ):
+        with pytest.raises(SystemExit) as error:
+            dry(*flags)
+        assert error.value.code == 2
+    assert set(tmp_path.iterdir()) == {path, config}
+
+
+def test_energy_specific_selection():
+    data = pl.DataFrame(
+        {
+            "id": [2] * 5,
+            "annotation": ["b2", "y3^2", "y4-H2O", "IY", "b2^2"],
+            "mz": [150.0, 300.0, 310.0, 141.0, 98.0],
+            "coefficients": [[1, 0, 0, 0], [0, 0, 0, 1], [1] * 4, [2] * 4, [2] * 4],
+        }
+    )
+    f = Fragments(neutral_losses=[], min_mz=100, top_n=1)
+    frame = candidates(data).with_columns(pl.lit(2).alias("id"))
+    info = {
+        "knots": NATIVE_KNOTS.astype(np.float32).tolist(),
+        "grid": [20, 26, 35, 41],
+        "kind": "fitted",
+    }
+
+    def ranked(nce):
+        return select(Curve(info, nce, False).evaluate(frame), f)
+
+    assert ranked(21)["annotation"].item() == "b2"
+    assert ranked(39)["annotation"].item() == "y3^2"
+    assert ranked(39)["Relative.Intensity"].item() == 1
+    with pytest.raises(ValueError, match="outside fitted"):
+        ranked(19)
+    with pytest.raises(ValueError, match="fixed spectrum"):
+        Scalar({"nce": 29}, 28, False)
+    with pytest.raises(ValueError, match="knots"):
+        Curve(dict(info, knots=[0] * 8), 30, False)
+
+
+def test_scan_does_not_split_spectrum(tmp_path):
+    path = tmp_path / "rows.parquet"
+    n = 131072
+    pl.DataFrame({"spectrum_id": [1] * (n - 1) + [2] * (n + 5) + [3]}).write_parquet(
+        path, row_group_size=4567
+    )
+    groups = list(_scan(path))
+    assert sum(len(g) for g in groups) == n * 2 + 5
+    assert [v for g in groups for v in g["spectrum_id"].unique().to_list()] == [1, 2, 3]
+
+
+def test_corrupt_library_rejected_before_export(tmp_path):
+    for name in FILES:
+        (tmp_path / name).write_bytes(b"placeholder")
+    doc = {
+        "format": "parquet",
+        "library_version": 1,
+        "files": {n: checksum(tmp_path / n) for n in FILES},
+    }
+    (tmp_path / "manifest.json").write_text(json.dumps(doc))
+    (tmp_path / "fragments.parquet").write_bytes(b"changed")
+    with pytest.raises(ValueError, match="checksum"):
+        Spectra.read(tmp_path)
+    doc["files"]["../unknown"] = "wrong"
+    (tmp_path / "manifest.json").write_text(json.dumps(doc))
+    with pytest.raises(ValueError, match="incomplete"):
+        Spectra.read(tmp_path)
+
+
+def test_candidate_validation_and_collisions(tmp_path):
+    ions = pl.DataFrame({"spectrum_id": [1, 2]})
+    peaks = pl.DataFrame({"spectrum_id": [1], "intensity": [1.0], "mz": [50.0]})
+
+    def check(*frames):
+        return list(
+            Spectra(tmp_path, ions, frames, {"collision_energy": {"kind": "fixed"}}).checked()
+        )
+
+    with pytest.raises(ValueError, match="coverage"):
+        check(peaks)
+    with pytest.raises(ValueError, match="repeated"):
+        check(peaks, peaks)
+    with pytest.raises(ValueError, match="invalid fragment"):
+        check(peaks.with_columns(pl.lit(float("nan")).alias("intensity")))
+    src = tmp_path / "staged"
+    src.write_text("new")
+    dest = tmp_path / "existing"
+    dest.write_text("user")
+    with pytest.raises(FileExistsError):
+        publish(src, dest)
+    assert dest.read_text() == "user"
+
+
+def test_rank_stable_across_spectrum_order_and_ties():
+    frame = candidates(
+        pl.DataFrame(
+            {
+                "id": [9, 9, 1, 1],
+                "annotation": ["b2", "y3", "y4", "b4"],
+                "mz": [150.0, 300.0, 310.0, 141.0],
+                "intensity": [1.0, 1.0, 2.0, 2.0],
+            }
+        )
+    ).with_columns(pl.col("spectrum_id").alias("id"))
+    scored = Scalar({"nce": None}, 30, False).evaluate(frame)
+    settings = Fragments(top_n=1)
+    ranked = select(scored, settings)
+    assert ranked["annotation"].to_list() == ["b2", "y4"]
+    assert ranked.equals(
+        pl.concat([select(g, settings) for g in scored.partition_by("id", maintain_order=True)])
+    )
+
+
+def test_interrupted_publication(tmp_path, monkeypatch):
+    import os
+
+    src, dest = tmp_path / "stage", tmp_path / "dest"
+    src.mkdir()
+    (src / "data").touch()
+    (src / "manifest.json").touch()
+    original = os.link
+
+    def interrupt(path, target):
+        if path.name == "manifest.json":
+            assert (dest / "data").exists()
+            raise OSError("disk full")
+        original(path, target)
+
+    monkeypatch.setattr(os, "link", interrupt)
+    with pytest.raises(OSError, match="disk full"):
+        publish(src, dest)
+    assert not dest.exists() and (src / "data").exists()

@@ -157,4 +157,4 @@ def test_mumdia_counts_distinct_targets_per_bin():
             "Product.Mz": [100.001, 100.002, 199.999, 100.0, 204.0, 100.003, 200.0],
         }
     )
-    assert _cardinality(peaks).to_list() == [2, 2, 1, 2, 0, 2, 1]
+    assert _cardinality(peaks.lazy()).collect()["cardinality"].to_list() == [2, 2, 1, 2, 0, 2, 1]

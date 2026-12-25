@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
@@ -11,7 +12,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 
 from .config import PredictionConfig
-from .library_fields import fragments, proteins
+from .library_fields import proteins
 
 _S, _I, _F = pa.string(), pa.int64(), pa.float32()
 _FIELDS = {
@@ -49,49 +50,35 @@ _COLUMNS = [pa.field(name, dtype, nullable=False) for name, dtype in _FIELDS.ite
 SCHEMA = pa.schema(_COLUMNS)
 
 
-def _ions(dataset: Path, projected: Path, results: Path) -> pl.LazyFrame:
-    ions = pl.scan_parquet(projected, glob=False).select(
-        "id",
-        "form_id",
-        "Modified.Sequence",
-        "Stripped.Sequence",
-        "Precursor.Charge",
-        "Precursor.Mz",
-    )
-    # RT and IM have already been restricted to the IDs passing fragment selection.
-    kept = pl.scan_parquet(results / "rt.parquet", glob=False).select(
-        "id", pl.col("rt").alias("RT")
-    )
-    if (results / "im.parquet").exists():
-        im = pl.scan_parquet(results / "im.parquet", glob=False).select(
-            "id", pl.col("predicted_im").alias("IM")
-        )
-        kept = kept.join(im, on="id", how="left", validate="1:1")
-    else:
-        kept = kept.with_columns(pl.lit(0.0).alias("IM"))
+def _ions(dataset: Path, projected: pl.DataFrame) -> pl.DataFrame:
+    im = pl.col("predicted_im") if "predicted_im" in projected else pl.lit(0.0)
     return (
-        kept.join(ions, on="id", how="left", validate="1:1")
+        projected.lazy()
+        .select(
+            "id",
+            "form_id",
+            "Modified.Sequence",
+            "Stripped.Sequence",
+            "Precursor.Charge",
+            "Precursor.Mz",
+            pl.col("rt").alias("RT"),
+            im.alias("IM"),
+        )
         .join(proteins(dataset), on="form_id", how="left", validate="m:1")
         .with_columns(
             pl.concat_str("Modified.Sequence", "Precursor.Charge").alias("Precursor.Id"),
             pl.col("Protein.Ids").alias("Protein.Group"),
         )
+        .collect()
+        .sort("id")
     )
 
 
-def write_library(
-    dataset: Path, projected: Path, results: Path, target: Path, provenance: dict[str, Any]
-) -> int:
-    """Write a staged, target-only library. The caller publishes it after validation."""
+def _rows(peaks: pl.DataFrame, ions: pl.DataFrame) -> pl.DataFrame:
+    keys = peaks["id"].unique()
+    subset = ions[ions["id"].search_sorted(keys)]
     data = (
-        fragments(results)
-        .join(
-            _ions(dataset, projected, results),
-            on="id",
-            how="left",
-            validate="m:1",
-            maintain_order="left",
-        )
+        peaks.join(subset, on="id", how="left", validate="m:1", maintain_order="left")
         .with_columns(
             pl.lit(0).alias("Decoy"),
             pl.lit(0.0).alias("Q.Value"),
@@ -106,10 +93,24 @@ def write_library(
         )
         .select(SCHEMA.names)
     )
-    schema = pa.schema(_COLUMNS, metadata={b"peptide-predictors": json.dumps(provenance).encode()})
-    rows = 0
-    with pq.ParquetWriter(target, schema, compression="zstd") as writer:
-        for batch in data.collect_batches(chunk_size=131072):
+    return data
+
+
+def write_library(
+    dataset: Path,
+    projected: pl.DataFrame,
+    batches: Iterable[pl.DataFrame],
+    target: Path,
+    provenance: dict[str, Any],
+) -> None:
+    """Feed both live and saved batches to the same target-only writer."""
+    ions = _ions(dataset, projected)
+    schema = pa.schema(_COLUMNS)
+    rows = count = 0
+    with pq.ParquetWriter(target, schema, compression="zstd", store_schema=False) as writer:
+        for peaks in batches:
+            batch = _rows(peaks, ions)
+            count += peaks["id"].n_unique()
             if batch["Fragment.Type"].null_count():
                 raise ValueError(
                     "DIA-NN export requires b/y ions with supported charges and losses"
@@ -131,9 +132,10 @@ def write_library(
                 raise ValueError("invalid signal, RT, mobility or fragment in library")
             writer.write_table(batch.to_arrow().cast(schema))
             rows += batch.height
+        provenance.update(precursors=count, targets=count, decoys=0, fragments=rows)
+        writer.add_key_value_metadata({"peptide-predictors": json.dumps(provenance)})
     if not rows:
         raise ValueError("empty spectral library")
-    return rows
 
 
 class Diann:
@@ -148,17 +150,4 @@ class Diann:
         if path.suffix != ".parquet":
             raise ValueError("--out-lib must name a new .parquet file")
 
-    def prepare(self, dataset: Path, stage: Path, stats: dict[str, Any]) -> Path:
-        return dataset / "precursors.parquet"
-
-    def write(
-        self,
-        dataset: Path,
-        projected: Path,
-        results: Path,
-        target: Path,
-        provenance: dict[str, Any],
-    ) -> None:
-        rows = write_library(dataset, projected, results, target, provenance)
-        if rows != provenance["fragments"]:
-            raise ValueError("fragment count changed during library export")
+    write = staticmethod(write_library)

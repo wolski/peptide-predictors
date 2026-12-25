@@ -17,3 +17,4 @@
 !benchmarks/linux/energy_benchmark.py
 **/__pycache__/
 **/*.pyc
+!benchmarks/linux/test_reuse.py

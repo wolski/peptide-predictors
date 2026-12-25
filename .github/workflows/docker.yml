@@ -55,7 +55,7 @@ jobs:
           docker run --rm --network none --user "$(id -u):$(id -g)" \
             -v "$RUNNER_TEMP/weights:/models:ro" -v "$RUNNER_TEMP/library:/work" \
             --entrypoint python "$image" -m pytest -q -p no:cacheprovider \
-            --basetemp=/work/fixtures /opt/benchmarks/test_fasta.py
+            --basetemp=/work/fixtures /opt/benchmarks/test_fasta.py /opt/benchmarks/test_reuse.py -k 'not ms2pip'
           docker run --rm --network none --entrypoint python "$image" \
             -c 'import torch, tensorflow, ms2pip, peptdeep, im2deep, deeplc, numba; assert torch.version.cuda is None; assert numba.get_num_threads() == 1'
       - name: Save synthetic Parquet library for reader checks

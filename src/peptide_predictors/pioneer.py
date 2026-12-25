@@ -83,13 +83,13 @@ class Pioneer(PairedWriter):
         self,
         dataset: Path,
         ions: pl.DataFrame,
-        peaks: pl.DataFrame,
+        peaks: pl.LazyFrame,
         target: Path,
         provenance: dict[str, Any],
     ) -> None:
         if (
             (ions["charge"] > 7).any()
-            or (peaks["Fragment.Charge"] > 3).any()
+            or peaks.select(pl.col("Fragment.Charge").max()).collect().item() > 3
             or (ions["n_fragments"] > 31).any()
         ):
             raise ValueError(
@@ -164,19 +164,26 @@ class Pioneer(PairedWriter):
             ),
         )
         _arrow(stage / "ions.arrow", prec)
-        fields = ["coefficients", "knots"] if "coefficients" in peaks else []
-        _arrow(
-            stage / "fragments.arrow",
-            peaks.select(
-                (pl.col("candidate_id") + 1).cast(pl.UInt32).alias("pid"),
-                pl.col("Product.Mz").cast(pl.Float32).alias("mz"),
-                pl.col("Relative.Intensity").cast(pl.Float32).alias("intensity"),
-                (pl.col("Fragment.Type") == "y").alias("is_y"),
-                pl.col("Fragment.Series.Number").cast(pl.UInt8).alias("ordinal"),
-                pl.col("Fragment.Charge").cast(pl.UInt8).alias("charge"),
-                *fields,
-            ),
+        fields = []
+        if "coefficients" in peaks.collect_schema():
+            shared = provenance["collision_energy"]["knots"]
+            fields = ["coefficients", pl.lit(shared, dtype=pl.Array(pl.Float32, 8)).alias("knots")]
+        fragment_rows = peaks.select(
+            (pl.col("candidate_id") + 1).cast(pl.UInt32).alias("pid"),
+            pl.col("Product.Mz").cast(pl.Float32).alias("mz"),
+            pl.col("Relative.Intensity").cast(pl.Float32).alias("intensity"),
+            (pl.col("Fragment.Type") == "y").alias("is_y"),
+            pl.col("Fragment.Series.Number").cast(pl.UInt8).alias("ordinal"),
+            pl.col("Fragment.Charge").cast(pl.UInt8).alias("charge"),
+            *fields,
         )
+        # Julia Arrow reads the IPC file framing used by PyArrow.
+        batches = iter(fragment_rows.collect_batches(chunk_size=131072))
+        first = next(batches).to_arrow().combine_chunks()
+        with ipc.new_file(str(stage / "fragments.arrow"), first.schema) as stream:
+            stream.write_table(first)
+            for frame in batches:
+                stream.write_table(frame.to_arrow().combine_chunks())
         config = {
             "seed": 1844,
             "library_params": {},
@@ -190,8 +197,8 @@ class Pioneer(PairedWriter):
         if fields:
             # Cross-check the top peak after Julia deserialization and m/z sorting.
             energies = np.array([23.0, 30.0, 35.0])
-            knots = np.array([peaks["knots"][0].to_list()] * len(energies))
-            expected = cubic_basis(knots, energies) @ np.array(peaks["coefficients"][0].to_list())
+            knots = np.array([shared] * len(energies))
+            expected = cubic_basis(knots, energies) @ np.array(first["coefficients"][0].as_py())
             actual = provenance["pioneer"].pop("sample_intensities")
             if not np.allclose(actual, expected, rtol=1e-5, atol=1e-6):
                 raise ValueError("Pioneer spline intensity mismatch after reload")

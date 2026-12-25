@@ -41,20 +41,3 @@ def proteins(dataset: Path) -> pl.LazyFrame:
             pl.col("protein_c_term").any().cast(pl.Int64).alias("C.Term"),
         )
     )
-
-
-def fragments(results: Path, *extra: str) -> pl.LazyFrame:
-    # Parse complete labels only. Never relabel an isotope, loss or internal ion as intact.
-    labels = r"^([by])([1-9][0-9]*)(?:[-](H2O|NH3))?(?:[+^]([1-9][0-9]*))?$"
-    label = pl.col("annotation")
-    value = pl.col("intensity")
-    return pl.scan_parquet(results / "ms2.parquet", glob=False).select(
-        "id",
-        *extra,
-        pl.col("mz").alias("Product.Mz"),
-        (value / value.max().over("id")).alias("Relative.Intensity"),
-        label.str.extract(labels, 1).alias("Fragment.Type"),
-        label.str.extract(labels, 2).cast(pl.Int64).alias("Fragment.Series.Number"),
-        label.str.extract(labels, 3).fill_null("noloss").alias("Fragment.Loss.Type"),
-        label.str.extract(labels, 4).fill_null("1").cast(pl.Int64).alias("Fragment.Charge"),
-    )

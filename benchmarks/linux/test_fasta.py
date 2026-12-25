@@ -200,7 +200,7 @@ def test_mumdia_pairs(tmp_path):
 @pytest.mark.parametrize(
     ("model", "mode", "kind"),
     [
-        ("alphapeptdeep", "auto", "fixed"),
+        ("alphapeptdeep", "auto", "fitted"),
         ("altimeter", "auto", "native"),
         ("alphapeptdeep", "spline", "fitted"),
         ("altimeter", "fixed", "fixed"),

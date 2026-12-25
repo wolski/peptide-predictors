@@ -6,7 +6,7 @@ The [Linux CPU image](https://github.com/wolski/peptide-predictors/pkgs/containe
 
 ## Generate a spectral library
 
-After setup, put the verified AlphaPeptDeep pack in `models/` and run the following command. DeepLC and IM2Deep use their installed weights. All prediction runs locally.
+After setup, put the verified Altimeter pack in `models/` and run the following command. DeepLC and IM2Deep use their installed weights. All prediction runs locally.
 
 ```sh
 peptide-predictors library --fasta proteins.fasta \
@@ -18,7 +18,7 @@ peptide-predictors library --fasta proteins.fasta \
 
 Add `--dry-run` to count candidates without inference. Repeat `--fasta` for several inputs. The command accepts a subset of [DIA-NN options](https://github.com/vdemichev/DiaNN#command-line-reference). Prediction and generation are implicit. Use `--config` to select models or `--model-dir` to locate existing weights. See the [Parquet format and selection rules](docs/guide/index.md#spectral-libraries).
 
-Select the output with `--format`. All three forms use the same digestion options and prediction JSON. Supply a new output path each time.
+Select the output with `--format`. All three engine formats use the same digestion options and prediction JSON. Supply a new output path each time.
 
 ```sh
 peptide-predictors library --fasta proteins.fasta --profile hye --format diann --out-lib targets.speclib.parquet
@@ -28,7 +28,19 @@ peptide-predictors library --fasta proteins.fasta --profile hye --format pioneer
 
 DIA-NN is the default and receives targets only. MuMDIA gets a native precursor and fragment Parquet pair. Pioneer gets a directory with serialized fragments and search indexes. Both native formats include independently predicted decoy spectra. The [CPU image](docs/docker.md) includes Julia and the pinned Pioneer fork. For native installations see the [Pioneer setup and spline example](docs/guide/index.md#pioneer).
 
-Set `"collision_energy": {"mode":"spline"}` in the prediction JSON for native Altimeter curves or fitted Prosit, UniSpec and AlphaPeptDeep curves. MS²PIP HCD2021 supplies constant intensities. The [collision energy guide](docs/guide/index.md#collision-energy) covers fixed output, grid selection, ranking and evaluation without additional inference.
+The FASTA command now defaults to Altimeter. Every ordinary engine build also saves `<out-lib>.library`. Choose `--format parquet` to save only the reusable directory. Add `--prepare-for` for each paired format you will need. Exports use the saved data without model weights or the original FASTA.
+
+```sh
+peptide-predictors library --fasta proteins.fasta --profile hye --format parquet \
+  --prepare-for mumdia --prepare-for pioneer --out-lib saved
+peptide-predictors export --lib saved --format diann --nce 27 --out-lib day1.speclib.parquet
+peptide-predictors export --lib saved --format mumdia --nce 30 --out-lib day2
+peptide-predictors export --lib saved --format pioneer --out-lib day3.poin
+peptide-predictors library --fasta proteins.fasta --profile hye --fast \
+  --ms2-model alphapeptdeep --nce 30 --format diann --out-lib direct.speclib.parquet
+```
+
+Altimeter supplies native curves, Prosit, UniSpec and AlphaPeptDeep use four sampled energies by default, and MS²PIP HCD2021 supplies fixed intensities. `--fast` uses one energy and writes only the requested engine output. See the [reuse and sampling guide](docs/guide/index.md#build-once-and-change-energy-offline).
 
 ## Local setup
 

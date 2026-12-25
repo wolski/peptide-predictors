@@ -2,7 +2,7 @@
 
 [GitHub Actions](https://github.com/wolski/peptide-predictors/actions/workflows/docker.yml) builds and tests the image on separate native x86-64 and ARM64 runners. A successful push to main publishes both variants under a [single public tag](https://github.com/wolski/peptide-predictors/pkgs/container/peptide-predictors). Docker selects the platform. Use the full commit tag or index digest to repeat a run. The `latest` tag moves when CI publishes another build.
 
-The image includes the CLI, Python API, test suite, CPU dependencies, DeepLC and IM2Deep weights, Julia 1.12.5 and the [pinned Pioneer project](https://github.com/wolski/Pioneer.jl/tree/cd89324bd14d385fbc7279dab8d732f6ade8c8a8). The other 20 model IDs read from the [external model pack](models.md). For the example below the only external file needed for prediction is AlphaPeptDeep's `pretrained_models_v3.zip`. The complete test suite requires all 38 external files, including the two CPU exports for UniSpec and Prosit 2020 HCD.
+The image includes the CLI, Python API, test suite, CPU dependencies, DeepLC and IM2Deep weights, Julia 1.12.5 and the [pinned Pioneer project](https://github.com/wolski/Pioneer.jl/tree/cd89324bd14d385fbc7279dab8d732f6ade8c8a8). The other 20 model IDs read from the [external model pack](models.md). Default FASTA builds require `Altimeter.pt`. The raw Orbitrap prediction example uses AlphaPeptDeep's `pretrained_models_v3.zip`. The complete test suite requires all 38 external files, including the two CPU exports for UniSpec and Prosit 2020 HCD.
 
 ## Stage the image and files
 
@@ -28,7 +28,7 @@ options=(--rm --user "$(id -u):$(id -g)" --network none --cap-drop ALL
 
 ## Prepare precursors from FASTA
 
-Both CLIs share a single Python 3.12 environment. For a complete target library, place the FASTA in the work directory and the verified external AlphaPeptDeep pack in the models directory.
+Both CLIs share a single Python 3.12 environment. For a complete target library, place the FASTA in the work directory and the verified external Altimeter pack in the models directory.
 
 ```bash
 docker run "${options[@]}" -v "$work:/work" "$id" library --fasta proteins.fasta \
@@ -36,7 +36,7 @@ docker run "${options[@]}" -v "$work:/work" "$id" library --fasta proteins.fasta
   --min-pr-charge 2 --max-pr-charge 3 --out-lib targets.speclib.parquet
 ```
 
-For paired native libraries, choose a directory. The [format guide](guide/index.md#spectral-libraries) describes the decoy rules and optional Altimeter settings.
+For paired native libraries, choose a directory. The [format guide](guide/index.md#spectral-libraries) describes the decoy rules and sampling settings.
 
 ```bash
 docker run "${options[@]}" -v "$work:/work" "$id" library --fasta proteins.fasta \
@@ -45,7 +45,16 @@ docker run "${options[@]}" -v "$work:/work" "$id" library --fasta proteins.fasta
   --profile hye --format pioneer --out-lib search.poin
 ```
 
-To keep all intermediates, use the separate commands below. Each workflow needs fresh output paths.
+The default build saves `targets.speclib.parquet.library`. To export at another energy with no weight mount, create an empty output directory and mount the source read-only.
+
+```bash
+mkdir "$work/reexport"
+docker run --rm --network none --user "$(id -u):$(id -g)" \
+  -v "$work/targets.speclib.parquet.library:/saved:ro" -v "$work/reexport:/work" \
+  "$id" export --lib /saved --format diann --nce 27 --out-lib n27.speclib.parquet
+```
+
+To keep the raw precursor table and prediction outputs, use the separate commands below. Each workflow needs fresh output paths.
 
 Place a FASTA file named `proteins.fasta` in the work directory. This example uses fully tryptic peptides with fixed carbamidomethylation on C. The producer keeps the protein origins, resolved settings and checksums alongside the precursor table.
 

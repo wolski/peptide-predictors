@@ -20,6 +20,19 @@ async function test(file, scratch) {
     assert(await page.isHidden("#file"));
     assert(await save.isEnabled());
     await page.screenshot({path:path.join(scratch,"desktop.png"),fullPage:true});
+    await page.selectOption("#preset","library");
+    assert.equal((await value()).predictors.ms2.model,"altimeter");
+    await page.click("[data-page=runtime]");
+    const engine = name=>page.locator('[aria-label="library.prepare_for"] button').getByText(name);
+    await engine("pioneer").click();
+    await engine("mumdia").click();
+    assert.deepEqual((await value()).library.prepare_for,["pioneer","mumdia"]);
+    await page.selectOption('[id="library.fast"]',"fast");
+    assert(await save.isDisabled());
+    await engine("Requested format").click();
+    assert(await save.isEnabled());
+    assert.equal((await value()).library.fast,true);
+    await page.click("[data-page=models]");
     for (const preset of ["orbitrap","astral","timstof","default"]) {
       await page.selectOption("#preset",preset);
       assert(await save.isEnabled());

@@ -1,0 +1,292 @@
+"""A common Polars representation for streamed and persisted spectral libraries."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+from collections.abc import Iterable, Iterator
+from contextlib import ExitStack
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import polars as pl
+import pyarrow.parquet as pq
+
+from .config import Fragments
+from .energy import NATIVE_KNOTS
+from .torch_models import cubic_basis
+
+VERSION = 1
+ORIGINS = ("origins.parquet", "occurrences.parquet", "proteins.parquet")
+FILES = (*ORIGINS, "ions.parquet", "fragments.parquet")
+LABEL = r"^([by])([1-9][0-9]*)(?:[-](H2O|NH3))?(?:[+^]([1-9][0-9]*))?$"
+
+
+def checksum(path: Path) -> str:
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def publish(stage: Path, dest: Path) -> None:
+    """Publish on the same volume, refusing collisions and linking the manifest last."""
+    if stage.is_file():
+        os.link(stage, dest)
+        return
+    dest.mkdir()
+    linked = []
+    try:
+        for item in sorted(stage.iterdir(), key=lambda p: p.name == "manifest.json"):
+            os.link(item, dest / item.name)
+            linked.append(dest / item.name)
+    except OSError:
+        for path in linked:
+            path.unlink()
+        dest.rmdir()
+        raise
+
+
+def candidates(frame: pl.DataFrame) -> pl.DataFrame:
+    """Keep the union of writer-supported b/y annotations, including zero intensities."""
+    label = pl.col("annotation")
+    signal = "coefficients" if "coefficients" in frame else "intensity"
+    return (
+        frame.select(
+            pl.col("id").cast(pl.Int64).alias("spectrum_id"),
+            "annotation",
+            pl.col("mz").cast(pl.Float64),
+            label.str.extract(LABEL, 1).alias("series"),
+            label.str.extract(LABEL, 2).cast(pl.Int32).alias("ordinal"),
+            label.str.extract(LABEL, 3).fill_null("noloss").alias("loss"),
+            label.str.extract(LABEL, 4).fill_null("1").cast(pl.Int32).alias("fragment_charge"),
+            pl.col(signal).cast(
+                pl.Array(pl.Float32, 4) if signal == "coefficients" else pl.Float32
+            ),
+        )
+        .drop_nulls("series")
+        .with_columns(
+            (pl.col("spectrum_id").cum_count().over("spectrum_id") - 1).alias("source_order")
+        )
+    )
+
+
+def _dot(weights: np.ndarray) -> pl.Expr:
+    return (
+        pl.sum_horizontal(
+            [
+                pl.col("coefficients").arr.get(i).cast(pl.Float64) * float(w)
+                for i, w in enumerate(weights)
+            ]
+        )
+        .clip(lower_bound=0)
+        .cast(pl.Float32)
+    )
+
+
+class Scalar:
+    def __init__(self, energy: dict, nce: float, area: bool):
+        if energy["nce"] is not None and energy["nce"] != nce:
+            raise ValueError(f"fixed spectrum is valid only at NCE {energy['nce']}")
+
+    def evaluate(self, frame: pl.DataFrame) -> pl.DataFrame:
+        return frame.with_columns(pl.col("intensity").alias("score"))
+
+
+class Curve:
+    def __init__(self, energy: dict, nce: float, area: bool):
+        knots = np.asarray(energy["knots"], dtype=np.float32)
+        if not np.array_equal(knots, NATIVE_KNOTS.astype(np.float32)):
+            raise ValueError("unexpected library knots")
+        if not knots[0] < nce < knots[-1]:
+            raise ValueError("NCE outside spline domain")
+        grid = np.asarray(energy["grid"], dtype=float)
+        if energy["kind"] == "fitted" and not grid[0] <= nce <= grid[-1]:
+            raise ValueError("NCE outside fitted range")
+        basis = cubic_basis(np.broadcast_to(knots, (len(grid) + 1, 8)), np.r_[nce, grid])
+        self.value = _dot(basis[0])
+        self.score = self.value
+        if area:
+            weights = np.diff(grid) / (grid[-1] - grid[0])
+            self.score = _dot(weights @ ((basis[1:-1] + basis[2:]) / 2))
+
+    def evaluate(self, frame: pl.DataFrame) -> pl.DataFrame:
+        return frame.with_columns(self.value.alias("intensity"), self.score.alias("score"))
+
+
+def select(frame: pl.DataFrame, f: Fragments) -> pl.DataFrame:
+    """Rank within complete precursors, preserving source order on ties."""
+    keep = pl.col("mz").is_between(f.min_mz or 0, f.max_mz or float("inf"))
+    if f.charges:
+        keep &= pl.col("fragment_charge").is_in(f.charges)
+    if f.ion_types:
+        keep &= pl.col("series").is_in(f.ion_types)
+    if f.neutral_losses is not None:
+        keep &= pl.col("loss").is_in(["noloss", *f.neutral_losses])
+    ranked = (
+        frame.filter(keep, pl.col("score") > 0)
+        .filter(
+            pl.col("score") >= (f.min_relative_intensity or 0) * pl.col("score").max().over("id")
+        )
+        .with_columns(pl.col("id").rle_id().alias("_order"))
+        .sort("_order", "score", "source_order", descending=[False, True, False])
+        .drop("_order")
+    )
+    if f.top_n:
+        ranked = ranked.filter(pl.col("id").cum_count().over("id") <= f.top_n)
+    ranked = ranked.filter(pl.len().over("id") >= (f.min_fragments or 1))
+    scale = pl.col("intensity").max().over("id")
+    return ranked.with_columns(
+        pl.when(scale > 0)
+        .then(pl.col("intensity") / scale)
+        .otherwise(0.0)
+        .cast(pl.Float32)
+        .alias("Relative.Intensity")
+    ).rename(
+        {
+            "mz": "Product.Mz",
+            "series": "Fragment.Type",
+            "ordinal": "Fragment.Series.Number",
+            "loss": "Fragment.Loss.Type",
+            "fragment_charge": "Fragment.Charge",
+        }
+    )
+
+
+def _scan(path: Path) -> Iterator[pl.DataFrame]:
+    """Coalesce a group split at a scan boundary before filtering and ranking."""
+    tail = None
+    for batch in pl.scan_parquet(path, glob=False).collect_batches(chunk_size=131072):
+        if tail is not None:
+            batch = pl.concat([tail, batch])
+        last = batch["spectrum_id"][-1]
+        rest = batch.filter(pl.col("spectrum_id") != last)
+        tail = batch.slice(len(rest))
+        if len(rest):
+            yield rest
+    if tail is not None:
+        yield tail
+
+
+@dataclass
+class Spectra:
+    dataset: Path
+    ions: pl.DataFrame
+    batches: Iterable[pl.DataFrame]
+    meta: dict[str, Any]
+
+    def checked(self) -> Iterator[pl.DataFrame]:
+        """Validate identities, numeric ranges and complete, disjoint batches."""
+        seen = set()
+        for frame in self.batches:
+            if not len(frame):
+                continue
+            ids = frame["spectrum_id"].unique().to_list()
+            if seen.intersection(ids):
+                raise ValueError("spectrum repeated across fragment batches")
+            seen.update(ids)
+            if self.meta["collision_energy"]["kind"] == "fixed":
+                signal = pl.col("intensity")
+            else:
+                signal = pl.col("coefficients").arr.explode(empty_as_null=False)
+            if any(frame.null_count().row(0)) or not frame.select(
+                (signal.is_not_null() & signal.is_finite() & (signal >= 0)).all(),
+                (pl.col("mz").is_finite() & (pl.col("mz") > 0)).all(),
+            ).row(0) == (True, True):
+                raise ValueError("invalid fragment in library")
+            yield frame
+        if seen != set(self.ions["spectrum_id"].to_list()):
+            raise ValueError("fragment IDs do not match precursor coverage")
+
+    def save(self, root: Path) -> None:
+        root.mkdir()
+        for name in ORIGINS:
+            os.link(self.dataset / name, root / name)
+        self.ions.write_parquet(root / "ions.parquet")
+        count = 0
+        with ExitStack() as stack:
+            for batch in self.checked():
+                table = batch.to_arrow()
+                if count == 0:
+                    writer = stack.enter_context(
+                        pq.ParquetWriter(
+                            root / "fragments.parquet", table.schema, compression="zstd"
+                        )
+                    )
+                writer.write_table(table)
+                count += len(batch)
+        if not count:
+            raise ValueError("no candidate fragments")
+        self.meta.update(
+            format="parquet",
+            library_version=VERSION,
+            precursors=len(self.ions),
+            fragments=count,
+            files={key: checksum(root / key) for key in FILES},
+        )
+        (root / "manifest.json").write_text(json.dumps(self.meta, indent=2, allow_nan=False) + "\n")
+
+    @classmethod
+    def read(cls, root: Path) -> Spectra:
+        meta = json.loads((root / "manifest.json").read_text())
+        if (
+            not isinstance(meta, dict)
+            or meta.get("library_version") != VERSION
+            or meta.get("format") != "parquet"
+            or not isinstance(meta.get("files"), dict)
+            or set(meta["files"]) != set(FILES)
+        ):
+            raise ValueError("unsupported or incomplete spectral library manifest")
+        for key in FILES:
+            if checksum(root / key) != meta["files"][key]:
+                raise ValueError(f"library checksum mismatch: {key}")
+        cfg = meta["settings"]
+        energy = meta["collision_energy"]
+        model = meta["models"]["ms2"]
+        settings = cfg["collision_energy"]
+        kind = (
+            "fixed"
+            if settings["mode"] == "fixed"
+            else "native"
+            if model == "altimeter"
+            else "fitted"
+        )
+        if model != cfg["predictors"]["ms2"]["model"] or energy["kind"] != kind:
+            raise ValueError("inconsistent library model or energy representation")
+        if kind == "fixed":
+            expected = None if model == "ms2pip-hcd2021" else cfg["instrument"]["nce"]
+            if energy["nce"] != expected:
+                raise ValueError("inconsistent fixed spectrum energy")
+        elif energy["grid"] != settings["grid"]:
+            raise ValueError("inconsistent collision energy grid")
+        ions = pl.read_parquet(root / "ions.parquet", glob=False)
+        path = root / "fragments.parquet"
+        if (
+            len(ions) != meta["precursors"]
+            or ions["id"].n_unique() != len(ions)
+            or pq.ParquetFile(path).metadata.num_rows != meta["fragments"]
+        ):
+            raise ValueError("invalid library row counts or precursor IDs")
+        return cls(root, ions, _scan(path), meta)
+
+    def selected(
+        self, ions: pl.DataFrame, f: Fragments, nce: float, *, area: bool = False
+    ) -> Iterator[pl.DataFrame]:
+        energy = self.meta["collision_energy"]
+        evaluator = {"fixed": Scalar, "fitted": Curve, "native": Curve}[energy["kind"]](
+            energy, nce, area
+        )
+        mapping = ions.select("spectrum_id", "id").sort("spectrum_id")
+        if mapping["spectrum_id"].n_unique() != len(mapping):
+            raise ValueError("ambiguous spectrum identity within one engine")
+        for frame in self.checked():
+            # Search only the current batch. Hashing the entire precursor table per batch
+            # makes streaming quadratic on a full proteome.
+            at = mapping["spectrum_id"].search_sorted(frame["spectrum_id"].unique())
+            subset = mapping[at.filter(at < len(mapping)).unique()]
+            peaks = frame.join(subset, on="spectrum_id", how="inner", maintain_order="left")
+            if len(peaks):
+                retained = select(evaluator.evaluate(peaks), f)
+                if len(retained):
+                    yield retained

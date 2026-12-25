@@ -4,14 +4,16 @@ from __future__ import annotations
 
 import json
 from abc import ABC, abstractmethod
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
 import polars as pl
+import pyarrow.parquet as pq
 
 from .config import PredictionConfig
 from .core import Peptide
-from .library_fields import fragments, proteins
+from .library_fields import proteins
 
 
 def permute(text: str, order: list[int]) -> str:
@@ -75,8 +77,7 @@ class PairedWriter(ABC):
     def permutations(self, sequences: list[str], stage: Path) -> dict[str, list[int]]:
         """Return a zero-based order for every base sequence admitting a decoy."""
 
-    def prepare(self, dataset: Path, stage: Path, stats: dict[str, Any]) -> Path:
-        targets = pl.read_parquet(dataset / "precursors.parquet", glob=False)
+    def partners(self, targets: pl.DataFrame, stage: Path) -> pl.DataFrame:
         sequences = targets["sequence"].unique(maintain_order=True).to_list()
         orders = self.permutations(sequences, stage)
         taken = {s.replace("I", "L") for s in sequences}
@@ -85,76 +86,58 @@ class PairedWriter(ABC):
             if key in taken:
                 raise ValueError(f"colliding decoy for {seq}")
             taken.add(key)
-        inputs = paired_inputs(targets, orders)
-        stats["unpairable_targets"] = targets.height - inputs.height // 2
-        path = stage / "pairs.parquet"
-        inputs.write_parquet(path)
-        return path
+        return (
+            paired_inputs(targets, orders)
+            .filter(pl.col("id") % 2 == 1)
+            .select(
+                (pl.col("id") // 2).alias("pair"),
+                "peptidoform",
+                "form_id",
+                "charge",
+                "precursor_mz",
+            )
+        )
 
     def write(
         self,
         dataset: Path,
-        projected: Path,
-        results: Path,
+        projected: pl.DataFrame,
+        batches: Iterable[pl.DataFrame],
         target: Path,
         provenance: dict[str, Any],
     ) -> None:
-        energy = provenance["collision_energy"]
-        extra = (
-            ["coefficients", "knots"] if self.retain_splines and energy["kind"] != "fixed" else []
-        )
-        rank = "Relative.Intensity"
-        if energy["ranking"] == "area":
-            rank = "energy_score"
-            extra.append(rank)
-        peaks = fragments(results, *extra).collect()
-        if peaks.height != provenance["fragments"] or any(peaks.null_count().row(0)):
-            raise ValueError("native libraries require annotated b/y ions")
-        if not peaks.select(
-            pl.all_horizontal(
-                pl.col("Fragment.Loss.Type") == "noloss",
-                pl.col("Product.Mz").is_finite(),
-                pl.col("Product.Mz") > 0,
-                pl.col("Relative.Intensity").is_finite(),
-                pl.col("Relative.Intensity").is_between(0, 1),
-            ).all()
-        ).item():
-            raise ValueError("native libraries require finite, intact b/y ions")
-        ions = pl.read_parquet(projected, glob=False).with_columns(
-            (pl.col("id") // 2).alias("pair"), (pl.col("id") % 2 == 1).alias("decoy")
-        )
-        rt = pl.read_parquet(results / "rt.parquet", glob=False).select("id", "rt")
-        ions = ions.join(rt, on="id", how="inner", validate="1:1").join(
-            peaks.group_by("id").len(name="n_fragments"), on="id", validate="1:1"
-        )
-        if ions.height != rt.height or ions.height != peaks["id"].n_unique():
-            raise ValueError("inconsistent prediction IDs")
-        if (results / "im.parquet").exists():
-            ions = ions.join(
-                pl.read_parquet(results / "im.parquet", glob=False).select(
-                    "id", "predicted_im", "ccs"
-                ),
-                on="id",
-                how="left",
-                validate="1:1",
-            )
-            if not ions.select(
-                pl.all_horizontal(
-                    pl.col("predicted_im").is_finite(),
-                    pl.col("predicted_im") > 0,
-                    pl.col("ccs").is_finite(),
-                    pl.col("ccs") > 0,
-                )
-                .fill_null(False)
-                .all()
-            ).item():
-                raise ValueError("invalid or missing mobility")
-        else:
-            provenance["mobility"] = "absent"
-        if not ions["rt"].is_finite().fill_null(False).all():
-            raise ValueError("invalid or missing RT")
-        # A model filter can remove just one partner, e.g. for too few peaks.
-        ions = complete_pairs(ions)
+        """Sort selected peaks across batches for native, pair-ordered formats."""
+        from contextlib import ExitStack
+
+        selected = target.parent / "selected.parquet"
+        fields = [
+            "id",
+            "Product.Mz",
+            "Relative.Intensity",
+            "Fragment.Type",
+            "Fragment.Series.Number",
+            "Fragment.Charge",
+            "score",
+            "source_order",
+        ]
+        if self.retain_splines and provenance["collision_energy"]["kind"] != "fixed":
+            fields.append("coefficients")
+        with ExitStack() as stack:
+            writer = None
+            for peaks in batches:
+                if (peaks["Fragment.Loss.Type"] != "noloss").any():
+                    raise ValueError("native libraries require intact b/y ions")
+                table = peaks.select(fields).to_arrow()
+                if writer is None:
+                    writer = stack.enter_context(
+                        pq.ParquetWriter(selected, table.schema, compression="zstd")
+                    )
+                writer.write_table(table)
+            if writer is None:
+                raise ValueError("no fragments after filtering")
+        peaks = pl.scan_parquet(selected, glob=False)
+        sizes = peaks.group_by("id").len(name="n_fragments").collect()
+        ions = complete_pairs(projected.join(sizes, on="id", validate="1:1"))
         if not ions.height:
             raise ValueError("no complete pairs after prediction filtering")
         ions = ions.join(
@@ -167,20 +150,24 @@ class PairedWriter(ABC):
         if ions["Protein.Ids"].null_count():
             raise ValueError("missing protein origin")
         peaks = peaks.join(
-            ions.select("id", "candidate_id", pl.col("sequence").str.len_chars().alias("length")),
+            ions.lazy().select(
+                "id", "candidate_id", pl.col("sequence").str.len_chars().alias("length")
+            ),
             on="id",
             validate="m:1",
-        ).sort("candidate_id", rank, descending=[False, True], maintain_order=True)
-        if (peaks["Fragment.Series.Number"] >= peaks["length"]).any():
+        ).sort("candidate_id", "score", "source_order", descending=[False, True, False])
+        if (
+            peaks.select((pl.col("Fragment.Series.Number") >= pl.col("length")).any())
+            .collect()
+            .item()
+        ):
             raise ValueError("fragment ordinal outside peptide")
         provenance.update(
             targets=ions.height // 2,
             decoys=ions.height // 2,
-            filtered_pairs=provenance["digest"]["counts"]["precursors"]
-            - provenance["unpairable_targets"]
-            - ions.height // 2,
+            filtered_pairs=(projected.height - ions.height) // 2,
             precursors=ions.height,
-            fragments=peaks.height,
+            fragments=ions["n_fragments"].sum(),
         )
         target.mkdir()
         self.export(dataset, ions, peaks, target, provenance)
@@ -191,8 +178,7 @@ class PairedWriter(ABC):
         self,
         dataset: Path,
         ions: pl.DataFrame,
-        peaks: pl.DataFrame,
+        peaks: pl.LazyFrame,
         target: Path,
         provenance: dict[str, Any],
-    ) -> None:
-        """Serialize the validated native library."""
+    ) -> None: ...

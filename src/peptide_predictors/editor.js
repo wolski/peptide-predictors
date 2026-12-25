@@ -88,13 +88,15 @@ function choices(path, values, allowed=values) {
     b.onclick = () => put(path,value,true);
     group.append(b);
   }
-  chip("All",current === null,null);
+  const engines = path === "library.prepare_for";
+  if (engines) chip("Requested format",!current.length,[]);
+  else chip("All",current === null,null);
   const losses = path.endsWith("neutral_losses");
   if (losses) chip("Intact only",current?.length === 0,[]);
   for (const v of new Set([...values, ...(current || [])])) {
     const active = current?.includes(v) || false;
     const next = active ? current.filter(k => k !== v) : [...(current || []),v];
-    chip(v,active,next.length || losses ? next : null,!active && !allowed.includes(v));
+    chip(v,active,next.length || losses || engines ? next : null,!active && !allowed.includes(v));
   }
   wrapper.append(group);
   return wrapper;
@@ -145,7 +147,7 @@ function models(form) {
     }
     form.append(el("h2","Collision energy"),curves,el("p",!cap.nce ? "Always stores one intensity." :
       e.mode==="spline" ? "Comma-separated NCE values. Area ranks ions across the grid. Altimeter supplies native curves." :
-      "Auto preserves native Altimeter curves for Pioneer. Fixed stores one intensity per ion.","help"));
+      "Library builds in Auto keep native Altimeter curves or fit energy-dependent models at 20, 26, 35 and 41. Fixed stores one intensity per ion.","help"));
   }
   if (model("rt")==="deeplc") {
     const grid = el("div",undefined,"grid");
@@ -197,6 +199,13 @@ function render() {
   if (page==="runtime") {
     section("Local CPU","Automatic sorting follows each predictor’s batching policy.",
       fields("runtime",["threads","batch_size","sort_by_length","device","offline"]));
+    const mode=select([["regular","Keep reusable library"],["fast","Fast · engine output only"]],
+      state.library.fast ? "fast" : "regular",v=>put("library.fast",v==="fast",true));
+    mode.id="library.fast";
+    const label=el("label","Build mode","field wide");
+    label.append(mode);
+    section("FASTA library","Only for the library command. Prepare decoys for additional outputs before export. Fast uses one energy and one output.",
+      [label,choices("library.prepare_for",["diann","mumdia","pioneer"])]);
     section("Output","Use a new directory. Existing results are never overwritten.",
       fields("output",["directory","format"]));
   }
@@ -247,6 +256,7 @@ function check() {
   }
   const c=limits("ms2");
   const e=state.collision_energy, ref=e.reference_nce ?? e.nce ?? i.nce;
+  if (state.library.fast && (e.grid || state.library.prepare_for.length>1)) throw new Error("Fast needs a single output without a fit grid");
   if (e.mode!=="spline" && (e.grid || e.reference_nce!==null)) throw new Error("Grid and reference require spline mode");
   if (e.mode!=="fixed" && e.nce!==null) throw new Error("Explicit collision_energy.nce requires fixed mode");
   if (!c && JSON.stringify(e)!==JSON.stringify(defaults.collision_energy)) throw new Error("Collision energy requires MS2");
