@@ -21,6 +21,7 @@ from .energy import fitter
 from .generation import generate
 from .mumdia import MuMDIA
 from .pioneer import Pioneer
+from .registry import MODELS
 from .spectral import Spectra, checksum, publish
 from .workflow import _threads
 
@@ -103,7 +104,7 @@ def _producer(*args: str | Path) -> str:
 Engine = Literal["diann", "mumdia", "pioneer"]
 Format = Literal["parquet", "diann", "mumdia", "pioneer"]
 WRITERS = {"diann": Diann, "mumdia": MuMDIA, "pioneer": Pioneer}
-LIBRARY_GRID = (20.0, 26.0, 35.0, 41.0)
+NATIVE_RANKING_GRID = (20.0, 26.0, 35.0, 41.0)
 
 
 def _available(path: Path) -> None:
@@ -152,8 +153,8 @@ def _resolve(
     if cfg.library.fast or e.mode == "fixed" or not limits["nce"]:
         cfg.collision_energy = CollisionEnergy(mode="fixed", nce=cfg.instrument.nce)
     else:
-        grid = e.grid or list(LIBRARY_GRID)
         if model != "altimeter":
+            grid = e.grid or list(MODELS[model]["library_sampling"]["grid"])
             if (grid[0], grid[-1]) != (20, 41):
                 raise ValueError(
                     "library fit grid must span NCE 20 to 41 for the shared Altimeter basis"
@@ -161,7 +162,7 @@ def _resolve(
             fitter(tuple(grid))
         else:
             # A native curve has no fitting points. Include the reference in the ranking interval.
-            grid = sorted(set([*grid, cfg.instrument.nce]))
+            grid = sorted(set([*(e.grid or NATIVE_RANKING_GRID), cfg.instrument.nce]))
         cfg.collision_energy = CollisionEnergy(
             mode="spline",
             grid=grid,

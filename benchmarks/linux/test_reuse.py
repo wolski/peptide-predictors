@@ -30,7 +30,7 @@ def fasta(tmp_path):
 
 @pytest.mark.parametrize(
     ("model", "kind", "calls"),
-    [("altimeter", "native", 1), ("alphapeptdeep", "fitted", 4), ("ms2pip-hcd2021", "fixed", 1)],
+    [("altimeter", "native", 1), (("alphapeptdeep", "fitted", 8)), ("ms2pip-hcd2021", "fixed", 1)],
 )
 def test_reuse(tmp_path, model, kind, calls, fasta, monkeypatch):
     fresh = tmp_path / "initial.speclib.parquet"

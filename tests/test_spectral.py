@@ -10,6 +10,7 @@ import pytest
 from peptide_predictors.cli import main
 from peptide_predictors.config import Fragments
 from peptide_predictors.energy import NATIVE_KNOTS
+from peptide_predictors.registry import MODELS
 from peptide_predictors.spectral import (
     FILES,
     Curve,
@@ -35,7 +36,7 @@ def test_library_options(tmp_path, capsys):
     default = dry()
     assert default["models"]["ms2"] == "altimeter" and default["ms2_evaluations_per_precursor"] == 1
     grid = dry("--ms2-model", "prosit-2020-hcd", "--nce", "30", "--prepare-for", "mumdia")
-    assert grid["fit_grid"] == [20, 26, 35, 41]
+    assert grid["fit_grid"] == [20, 28, 34, 41]
     assert grid["ms2_evaluations_per_precursor"] == 4
     assert grid["nce"] == 30 and set(grid["library"]["prepare_for"]) == {"diann", "mumdia"}
     assert dry("--ms2-model", "prosit-2020-hcd", "--fast")["ms2_evaluations_per_precursor"] == 1
@@ -210,3 +211,44 @@ def test_curve_selection_skips_whole_decoy_batches():
     source = Spectra(Path("."), ions, frames, meta)
     selected = source.selected(ions[[0, 3]], Fragments(), 30)
     assert [frame["id"].to_list() for frame in selected] == [[0], [3]]
+
+
+def test_stage4_defaults_and_overrides(tmp_path, capsys):
+    from peptide_predictors.config import DEFAULT_GRID
+    from peptide_predictors.library import _resolve
+
+    def resolve(name, config=None, fast=False):
+        cfg = _resolve(config, "diann", fast, name, 30, None, None, None)
+        return cfg.collision_energy
+
+    fitted = {
+        k: v["library_sampling"]
+        for k, v in MODELS.items()
+        if "ms2" in v["tasks"] and k not in ("ms2pip-hcd2021", "altimeter")
+    }
+    assert len(fitted) == 11
+    assert fitted["prosit-2025-lac"] == fitted["prosit-2025-ptm1"]
+    assert not {"altimeter", "ms2pip-hcd2021"} & {
+        k for k, v in MODELS.items() if "library_sampling" in v
+    }
+    assert {name for name, spec in fitted.items() if not spec["four_point_passed"]} == {
+        "alphapeptdeep",
+        "unispec",
+        "prosit-2026-metamorpheus",
+    }
+    explicit = tmp_path / "grid.json"
+    explicit.write_text('{"collision_energy":{"mode":"spline","grid":[20,26,35,41]}}')
+    for name, spec in fitted.items():
+        candidate = spec["four_point_candidate"]
+        assert len(candidate) == 4 and not set(candidate) & {21, 24, 27, 30, 33, 36, 39}
+        default = candidate if spec["four_point_passed"] else list(DEFAULT_GRID)
+        assert spec["grid"] == resolve(name).grid == default
+        assert resolve(name, explicit).grid == [20, 26, 35, 41]
+        assert resolve(name, fast=True).mode == "fixed"
+    assert resolve("prosit-2025-ptm2").grid == [20, 26, 34, 41]
+    assert resolve("prosit-2026-metamorpheus").energies == DEFAULT_GRID
+    fasta = tmp_path / "sample.fasta"
+    fasta.write_text(">sp|P1|ONE_HUMAN\nAAAACLDKWGDIEFPPPFGR\n")
+    main(["library", "--fasta", str(fasta), "--dry-run", "--ms2-model", "unispec"])
+    report = json.loads(capsys.readouterr().out)
+    assert report["fit_grid"] == list(DEFAULT_GRID) and report["ms2_evaluations_per_precursor"] == 8

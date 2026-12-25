@@ -40,7 +40,7 @@ peptide-predictors library --fasta proteins.fasta --profile hye --fast \
   --ms2-model alphapeptdeep --nce 30 --format diann --out-lib direct.speclib.parquet
 ```
 
-Altimeter supplies native curves, Prosit, UniSpec and AlphaPeptDeep use four sampled energies by default, and MS²PIP HCD2021 supplies fixed intensities. `--fast` uses one energy and writes only the requested engine output. See the [reuse and sampling guide](docs/guide/index.md#build-once-and-change-energy-offline).
+Altimeter supplies native curves, the [model registry](docs/guide/sampling.md) chooses four or eight sampling energies for fitted models, and MS²PIP HCD2021 supplies fixed intensities. `--fast` uses one energy and writes only the requested engine output. See the [reuse and sampling guide](docs/guide/index.md#build-once-and-change-energy-offline).
 
 ## Local setup
 

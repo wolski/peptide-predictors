@@ -51,7 +51,12 @@ def _inventory(model_dir: Path | None) -> dict[str, Any]:
         }
         if name == "unispec":
             tasks["ms2"]["byInstrument"] = {k: list(v) for k, v in UniSpec.allowed.items()}
-        inventory[name] = {"tasks": tasks, "present": present, "mods": _modifications(name)}
+        inventory[name] = {
+            "tasks": tasks,
+            "present": present,
+            "mods": _modifications(name),
+            "sampling": spec.get("library_sampling"),
+        }
     return inventory
 
 

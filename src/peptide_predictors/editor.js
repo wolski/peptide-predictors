@@ -53,7 +53,7 @@ function field(path, disabled=false) {
   } else if (key==="grid") {
     input=el("input");
     input.type="text";
-    input.placeholder=defaultGrid.join(", ");
+    input.placeholder=(inventory[model("ms2")].sampling?.grid || defaultGrid).join(", ");
     input.value=current?.join(", ") ?? "";
     input.oninput=()=>put(path,input.value.trim() ? input.value.split(",").map(Number) : null);
   } else {
@@ -145,9 +145,15 @@ function models(form) {
       points.classList.add("wide");
       curves.append(points);
     }
-    form.append(el("h2","Collision energy"),curves,el("p",!cap.nce ? "Always stores one intensity." :
-      e.mode==="spline" ? "Comma-separated NCE values. Area ranks ions across the grid. Altimeter supplies native curves." :
-      "Library builds in Auto keep native Altimeter curves or fit energy-dependent models at 20, 26, 35 and 41. Fixed stores one intensity per ion.","help"));
+    const sampling=inventory[model("ms2")].sampling;
+    const message=!cap.nce ? "Always stores one intensity." :
+      e.mode==="fixed" || state.library.fast ? "Single-energy library. No curve fit." :
+      !sampling ? "Altimeter supplies native curves. The grid controls area ranking." :
+      "Default FASTA library grid · "+sampling.grid.join(", ")+". "+
+      (e.mode==="spline" ? "Enter comma-separated energies to override. " : "")+
+      (sampling.four_point_passed ? "" : "Four points missed the held-out accuracy thresholds. ")+
+      "Raw spline prediction defaults to eight energies.";
+    form.append(el("h2","Collision energy"),curves,el("p",message,"help"));
   }
   if (model("rt")==="deeplc") {
     const grid = el("div",undefined,"grid");

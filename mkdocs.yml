@@ -6,3 +6,4 @@ theme:
 plugins: []
 nav:
   - Local prediction settings: index.md
+  - Sampling collision energies: sampling.md

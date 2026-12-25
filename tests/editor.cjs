@@ -48,7 +48,10 @@ async function test(file, scratch) {
       await page.selectOption("#preset","orbitrap");
       await page.selectOption("#preset","default");
     }
+    await page.selectOption("#model-ms2","prosit-2020-hcd");
+    assert((await page.textContent("#form")).includes("20, 28, 34, 41"));
     await page.selectOption("#model-ms2","unispec");
+    assert((await page.textContent("#form")).includes("Four points missed"));
     await page.selectOption('[id="collision_energy.mode"]',"spline");
     await page.fill('[id="collision_energy.grid"]',"20, 29, 26, 40");
     assert(await save.isDisabled());

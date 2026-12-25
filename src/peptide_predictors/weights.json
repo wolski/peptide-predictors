@@ -31,6 +31,12 @@
     "validation": "reference-with-corrected-immonium-masses"
   },
   "unispec": {
+    "library_sampling": {
+      "grid": [20, 23, 26, 29, 32, 35, 38, 41],
+      "four_point_candidate": [20, 26, 32, 41],
+      "four_point_passed": false,
+      "study": "docs/guide/sampling.md"
+    },
     "tasks": [
       "ms2"
     ],
@@ -46,6 +52,12 @@
     "validation": "reference"
   },
   "prosit-2020-hcd": {
+    "library_sampling": {
+      "grid": [20, 28, 34, 41],
+      "four_point_candidate": [20, 28, 34, 41],
+      "four_point_passed": true,
+      "study": "docs/guide/sampling.md"
+    },
     "tasks": [
       "ms2"
     ],
@@ -61,6 +73,12 @@
     "validation": "reference"
   },
   "prosit-2023-timstof": {
+    "library_sampling": {
+      "grid": [20, 28, 34, 41],
+      "four_point_candidate": [20, 28, 34, 41],
+      "four_point_passed": true,
+      "study": "docs/guide/sampling.md"
+    },
     "tasks": [
       "ms2"
     ],
@@ -108,6 +126,12 @@
     "validation": "native-package"
   },
   "prosit-2024-ptm": {
+    "library_sampling": {
+      "grid": [20, 28, 34, 41],
+      "four_point_candidate": [20, 28, 34, 41],
+      "four_point_passed": true,
+      "study": "docs/guide/sampling.md"
+    },
     "tasks": [
       "ms2"
     ],
@@ -147,6 +171,12 @@
     "note": "Experimental. The shared 2024 iRT archive misses the published 1e-6 tolerance on arm64."
   },
   "prosit-2025-40ptm": {
+    "library_sampling": {
+      "grid": [20, 28, 34, 41],
+      "four_point_candidate": [20, 28, 34, 41],
+      "four_point_passed": true,
+      "study": "docs/guide/sampling.md"
+    },
     "tasks": [
       "ms2"
     ],
@@ -185,6 +215,12 @@
     "encoder": "atom-counts"
   },
   "prosit-2025-22ptm": {
+    "library_sampling": {
+      "grid": [20, 28, 34, 41],
+      "four_point_candidate": [20, 28, 34, 41],
+      "four_point_passed": true,
+      "study": "docs/guide/sampling.md"
+    },
     "tasks": [
       "ms2"
     ],
@@ -224,6 +260,12 @@
     "note": "Experimental. The shared 2024 iRT archive misses the published 1e-6 tolerance on arm64."
   },
   "prosit-2025-ptm1": {
+    "library_sampling": {
+      "grid": [20, 28, 34, 41],
+      "four_point_candidate": [20, 28, 34, 41],
+      "four_point_passed": true,
+      "study": "docs/guide/sampling.md"
+    },
     "tasks": [
       "ms2"
     ],
@@ -262,6 +304,12 @@
     "encoder": "lactylation"
   },
   "prosit-2025-ptm2": {
+    "library_sampling": {
+      "grid": [20, 26, 34, 41],
+      "four_point_candidate": [20, 26, 34, 41],
+      "four_point_passed": true,
+      "study": "docs/guide/sampling.md"
+    },
     "tasks": [
       "ms2"
     ],
@@ -302,6 +350,12 @@
     "note": "Standard residues, C[UNIMOD:4] and M[UNIMOD:35] only. The private label 9990 has no verified mass."
   },
   "prosit-2025-lac": {
+    "library_sampling": {
+      "grid": [20, 28, 34, 41],
+      "four_point_candidate": [20, 28, 34, 41],
+      "four_point_passed": true,
+      "study": "docs/guide/sampling.md"
+    },
     "tasks": [
       "ms2"
     ],
@@ -340,6 +394,12 @@
     "encoder": "lactylation"
   },
   "alphapeptdeep": {
+    "library_sampling": {
+      "grid": [20, 23, 26, 29, 32, 35, 38, 41],
+      "four_point_candidate": [20, 26, 32, 41],
+      "four_point_passed": false,
+      "study": "docs/guide/sampling.md"
+    },
     "tasks": [
       "rt",
       "ms2",
@@ -376,6 +436,12 @@
     "validation": "native-package"
   },
   "prosit-2026-metamorpheus": {
+    "library_sampling": {
+      "grid": [20, 23, 26, 29, 32, 35, 38, 41],
+      "four_point_candidate": [20, 28, 35, 41],
+      "four_point_passed": false,
+      "study": "docs/guide/sampling.md"
+    },
     "tasks": [
       "ms2"
     ],

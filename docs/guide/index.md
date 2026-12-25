@@ -152,10 +152,10 @@ The reusable format stores ProForma ions, target and decoy roles, pair IDs and s
 | MS2 predictor | Default library build | `--fast` |
 |---|---|---|
 | Altimeter | Retain native cubic curves from one pass | Evaluate once at the requested NCE |
-| Prosit, AlphaPeptDeep and UniSpec | Fit four coefficients on the shared eight knots using NCE 20, 26, 35 and 41 | Predict only the requested NCE |
+| Prosit, AlphaPeptDeep and UniSpec | Fit four coefficients on the shared eight knots using the [model-specific sampling grid](sampling.md) | Predict only the requested NCE |
 | MS²PIP HCD2021 | One spectrum independent of NCE | Same fixed spectrum |
 
-The four sampling points are provisional. NCE 30 is evaluated from the fitted curve without an additional model call. Fits reject extrapolation. Use a strictly increasing, full-rank grid starting at 20 and ending at 41 to sample more densely. For example, the following JSON requests eight evaluations and both decoy sets.
+FASTA builds use four samples for the qualified Prosit models. AlphaPeptDeep, UniSpec and Prosit 2026 MetaMorpheus use eight. Check the effective grid with `library --dry-run`. NCE 30 is evaluated from the fitted curve without an additional model call. Fits reject extrapolation. Override sampling with any strictly increasing, full-rank grid of at least four points starting at 20 and ending at 41. For example, the following JSON requests eight evaluations and both decoy sets.
 
 ```json
 {
