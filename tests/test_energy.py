@@ -93,6 +93,18 @@ def test_nonnegative_least_squares():
         SplineFit([20.0, 20.000001, 20.000002, 40.0])
 
 
+def test_raw_and_pioneer_defaults():
+    model = _adapter("ms2", "altimeter")
+    assert EnergyPredictor(model, CollisionEnergy(), pioneer=True).info["kind"] == "native"
+    raw = _adapter("splines", "prosit-2020-hcd")
+    row = {"charge": 2}
+    raw.validate(workflow.core.Peptide.parse("AAAA"), row)
+    assert row["nce"] == 30
+    knots = pa.array([[6.0, 13.0, 22.0, 25.0, 33.0, 39.0, 48.0, 55.0]])
+    with pytest.raises(ValueError, match="shared knots"):
+        evaluate_intensity(pa.table({"knots": knots, "coefficients": [[1.0, 0.0, 0.0, 1.0]]}), 56)
+
+
 def test_identity_alignment():
     a = pa.table({"id": [4, 4], "annotation": ["b1", "y1"], "mz": [11.0, 33.0]})
     assert align(a, a.take([1, 0])).equals(a)

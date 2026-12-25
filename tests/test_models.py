@@ -92,6 +92,23 @@ def test_unispec(models):
     )
 
 
+def test_unispec_intact_projection(models):
+    import pyarrow.compute as pc
+
+    from peptide_predictors import core
+    from peptide_predictors.torch_models import UniSpec
+
+    source = inputs(
+        ["PEPTIDE", "AAAAC[UNIMOD:4]LDK"], charge=[2, 3], nce=[21, 39], instrument=["Lumos"] * 2
+    )
+    adapter = UniSpec()
+    adapter.peak_limit = None
+    full = core.run(source, adapter, models, 2)
+    expected = full.filter(pc.match_substring_regex(full["annotation"], r"^[by]\d+(?:\^\d+)?$"))
+    adapter.intact_by = True
+    assert core.run(source, adapter, models, 2).equals(expected)
+
+
 def test_prosit_hcd(models):
     # Skip the two Koina examples with unmodified C, outside the supported profile.
     table = inputs(

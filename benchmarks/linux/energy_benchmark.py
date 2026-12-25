@@ -1,5 +1,9 @@
 """Offline benchmark of NCE interpolation against direct, held-out predictions on 38."""
 
+# Arrow stubs expose partially typed member signatures.
+# pyright: reportUnknownMemberType=false
+from __future__ import annotations
+
 import argparse
 import hashlib
 import json
@@ -9,13 +13,19 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from time import perf_counter
+from typing import Any, cast
 
 import numpy as np
 import pyarrow as pa
 import pyarrow.compute as pc
 import pyarrow.parquet as pq
+from numpy.typing import NDArray
 
-from peptide_predictors import _adapter, core, evaluate_intensity
+from peptide_predictors import (
+    _adapter,  # pyright: ignore[reportPrivateUsage]
+    core,
+    evaluate_intensity,
+)
 from peptide_predictors.config import DEFAULT_GRID, CollisionEnergy
 from peptide_predictors.energy import EnergyPredictor, Fitted, align
 from peptide_predictors.registry import MODELS, verify
@@ -29,12 +39,12 @@ MODELS_MS2 = [k for k, v in MODELS.items() if "ms2" in v["tasks"]]
 IONS = r"^[by][1-9][0-9]*([+^][1-9][0-9]*)?$"
 
 
-def sha(path):
+def sha(path: Path) -> str:
     with path.open("rb") as handle:
         return hashlib.file_digest(handle, "sha256").hexdigest()
 
 
-def sample(root, out, count):
+def sample(root: Path, out: Path, count: int) -> None:
     hashes = dict(
         line.split()[::-1]
         for line in (root / "metadata/precursors.sha256").read_text().splitlines()
@@ -49,7 +59,9 @@ def sample(root, out, count):
     rows = table.take(indices)
     # Use stable length order for every model and NCE. Set energy explicitly in each arm.
     lengths = pc.utf8_length(pc.replace_substring_regex(rows["peptidoform"], r"\[[^]]+\]", ""))
-    rows = rows.take(np.argsort(lengths.to_numpy(), kind="stable")).drop(["nce"])
+    rows = rows.take(np.argsort(cast(NDArray[Any], lengths.to_numpy()), kind="stable")).drop(
+        ["nce"]
+    )
     pq.write_table(rows, out / "sample.parquet")
     (out / "input.json").write_text(
         json.dumps(
@@ -69,17 +81,19 @@ def sample(root, out, count):
     )
 
 
-def score(ids, target, estimate, energy, kind):
+def score(
+    ids: NDArray[Any], target: NDArray[Any], estimate: NDArray[Any], energy: int, kind: str
+) -> list[dict[str, Any]]:
     """Use all eligible ions for spectral angle and base-peak-normalized error."""
     if not (np.isfinite(target).all() and np.isfinite(estimate).all()):
         raise ValueError("non-finite intensity")
     starts = np.r_[0, np.flatnonzero(ids[1:] != ids[:-1]) + 1]
     ends = np.r_[starts[1:], len(ids)]
-    rows = []
+    rows: list[dict[str, Any]] = []
     for a, b in zip(starts, ends, strict=True):
         x = target[a:b].astype(float)
         y = estimate[a:b].astype(float)
-        row = dict(
+        row: dict[str, Any] = dict(
             id=int(ids[a]),
             nce=energy,
             kind=kind,
@@ -98,25 +112,31 @@ def score(ids, target, estimate, energy, kind):
             j = np.argsort(-y, kind="stable")[: min(top, np.count_nonzero(y))]
             row.update(
                 angle=float(1 - 2 * np.arccos(np.clip(cosine, 0, 1)) / np.pi),
-                mae=float(np.mean(np.abs(x - y))),
+                mae=float(np.mean(np.abs(x - y), dtype=np.float64)),
                 overlap=len(set(i) & set(j)) / top,
             )
         rows.append(row)
     return rows
 
 
-def intact(peaks):
+def intact(peaks: pa.Table) -> pa.Table:
     return peaks.filter(pc.match_substring_regex(peaks["annotation"], IONS))
 
 
 class Record:
     """Retain each original fit-grid spectrum for the fixed control and audit."""
 
-    def __init__(self, model):
+    def __init__(self, model: Any):
         self.model = model
-        self.training = {}
+        self.training: dict[float, pa.Table] = {}
 
-    def predict(self, infer, peptides, rows, ids):
+    def predict(
+        self,
+        infer: Any,
+        peptides: list[core.Peptide],
+        rows: list[dict[str, Any]],
+        ids: pa.ChunkedArray[Any],
+    ) -> pa.Table:
         energy = rows[0]["nce"]
         if energy in TEST or energy in self.training:
             raise ValueError("leaked or repeated fitting energy")
@@ -125,7 +145,13 @@ class Record:
         return result
 
 
-def compare(adapter, infer, peptides, rows, ids):
+def compare(
+    adapter: Any,
+    infer: Any,
+    peptides: list[core.Peptide],
+    rows: list[dict[str, Any]],
+    ids: pa.ChunkedArray[Any],
+) -> tuple[pa.Table, list[dict[str, Any]]]:
     obs = Record(adapter)
     native = None
     if isinstance(adapter, Altimeter):
@@ -137,13 +163,13 @@ def compare(adapter, infer, peptides, rows, ids):
     peaks = fit.select(["id", "annotation", "mz", "coefficients", "knots"])
     info = {"kind": "fitted", "grid": GRID}
     peaks = peaks.replace_schema_metadata({"collision_energy": json.dumps(info)})
-    keys = peaks["id"].to_numpy()
-    if not np.array_equal(np.unique(keys), np.unique(ids.to_numpy())):
+    keys = cast(NDArray[Any], peaks["id"].to_numpy())
+    if not np.array_equal(np.unique(keys), np.unique(cast(NDArray[Any], ids.to_numpy()))):
         raise ValueError("missing precursor after b/y selection")
-    result = []
+    result: list[dict[str, Any]] = []
     for e, t in obs.training.items():
         peaks = peaks.append_column(f"train_{int(e)}", align(peaks, t)["intensity"])
-    baseline = peaks[f"train_{REFERENCE}"].to_numpy()
+    baseline = cast(NDArray[Any], peaks[f"train_{REFERENCE}"].to_numpy())
     if native is not None:
         native = align(peaks, native)
         peaks = peaks.append_column("native_coefficients", native["coefficients"])
@@ -157,13 +183,13 @@ def compare(adapter, infer, peptides, rows, ids):
         if native is not None:
             preds["native"] = evaluate_intensity(native, e)
         for kind, v in preds.items():
-            result.extend(score(keys, direct.to_numpy(), v, e, kind))
+            result.extend(score(keys, cast(NDArray[Any], direct.to_numpy()), v, e, kind))
     if native is not None:
         adapter.retain_splines = True
     return peaks, result
 
 
-def worker(out, name, index, parts):
+def worker(out: Path, name: str, index: int, parts: int) -> None:
     start = perf_counter()
     target = out / name
     tmp = target / f"part-{index:03d}"
@@ -178,17 +204,20 @@ def worker(out, name, index, parts):
     source = source.append_column("nce", pa.repeat(float(REFERENCE), len(source)))
     rows, peptides = core.validate(source, configured, 128)
     path, weights = verify(name)
-    tables = []
-    scores = []
+    tables: list[pa.Table] = []
+    scores: list[dict[str, Any]] = []
     fixed = configured.info["kind"] == "fixed"
-    with adapter.open(path) as infer:
+    with configured.open(path) as infer:
         for i in range(0, len(rows), 128):
             batch = slice(i, i + 128)
             ids = source["id"].slice(i, 128)
             if fixed:
                 peaks = configured.predict(infer, peptides[batch], rows[batch], ids)
                 if "coefficients" in peaks.column_names or any(
-                    not np.array_equal(evaluate_intensity(peaks, e), peaks["intensity"].to_numpy())
+                    not np.array_equal(
+                        evaluate_intensity(peaks, e),
+                        cast(NDArray[Any], peaks["intensity"].to_numpy()),
+                    )
                     for e in TEST
                 ):
                     raise ValueError("constant intensity changed")
@@ -206,7 +235,7 @@ def worker(out, name, index, parts):
     pq.write_table(merged, tmp / "predictions.parquet", compression="zstd")
     if pc.count_distinct(merged["id"]).as_py() != len(rows):
         raise ValueError("precursor count mismatch")
-    record = dict(
+    record: dict[str, Any] = dict(
         model=name,
         kind=configured.info["kind"],
         version=MODELS[name]["version"],
@@ -219,13 +248,13 @@ def worker(out, name, index, parts):
     print(name, index, len(rows), round(record["elapsed"], 1), flush=True)
 
 
-def summarize(out):
+def summarize(out: Path) -> None:
     import polars as pl
 
     info = json.loads((out / "input.json").read_text())
     total = info["count"]
     metrics = pl.read_parquet(str(out / "*/part-*/metrics.parquet"))
-    records = []
+    records: list[dict[str, Any]] = []
     for name in MODELS_MS2:
         files = list((out / name).glob("part-*/manifest.json"))
         manifests = [json.loads(f.read_text()) for f in files]
@@ -240,7 +269,7 @@ def summarize(out):
         )
     pl.DataFrame(records).write_csv(out / "timings.csv")
 
-    def stats(groups):
+    def stats(groups: list[str]):
         return (
             metrics.group_by(groups)
             .agg(
@@ -273,7 +302,7 @@ def main():
     p.add_argument("--jobs", type=int, default=24)
     p.add_argument("--worker", nargs=3)
     args = p.parse_args()
-    out = args.out
+    out: Path = args.out
     if args.worker:
         model, index, parts = args.worker
         worker(out, model, int(index), int(parts))
@@ -284,14 +313,14 @@ def main():
     out.mkdir()
     sample(args.input, out, args.count)
 
-    def run(task):
+    def run(task: tuple[str, int, int]) -> None:
         name, index, n = task
         subprocess.run(
             [sys.executable, __file__, "--out", str(out), "--worker", name, str(index), str(n)],
             check=True,
         )
 
-    tasks = []
+    tasks: list[tuple[str, int, int]] = []
     for name in MODELS_MS2:
         n = min((args.count + 127) // 128, {"altimeter": 8, "unispec": 5}.get(name, 1))
         tasks.extend((name, j, n) for j in range(n))

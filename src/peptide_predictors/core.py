@@ -59,7 +59,7 @@ def check_charge(value, maximum):
         raise ValueError(f"charge must be an integer from 1 to {maximum}")
 
 
-def check_nce(value, low=0, high=100):
+def check_nce(value: float, low: float = 0, high: float = 100) -> None:
     if type(value) not in (int, float) or not math.isfinite(value) or not low < value < high:
         raise ValueError(f"nce must be finite and strictly between {low} and {high}")
 

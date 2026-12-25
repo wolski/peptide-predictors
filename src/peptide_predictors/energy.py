@@ -1,28 +1,32 @@
 """Constant and cubic fragment intensities shared by all MS2 adapters."""
 
+# Arrow and NumPy stubs expose partially typed member signatures.
+# pyright: reportUnknownMemberType=false
 from __future__ import annotations
 
 import json
+from collections.abc import Sequence
 from functools import lru_cache
-from typing import Any
+from typing import Any, cast
 
 import numpy as np
 import pyarrow as pa
 import pyarrow.compute as pc
+from numpy.typing import ArrayLike, NDArray
 
 from .config import CollisionEnergy
-from .core import check_nce
+from .core import Peptide, check_nce
 from .torch_models import Altimeter, UniSpec, cubic_basis
 
 
-def _basis(knots, energies):
-    return cubic_basis(np.broadcast_to(knots, (len(energies), 8)), np.asarray(energies, float))
+def _basis(knots: NDArray[Any], energies: ArrayLike) -> NDArray[np.float64]:
+    return cubic_basis(np.broadcast_to(knots, (np.size(energies), 8)), np.asarray(energies, float))
 
 
 class SplineFit:
     """Precompute the least-squares projections for a shared cubic basis."""
 
-    def __init__(self, grid):
+    def __init__(self, grid: tuple[float, ...]):
         self.grid = tuple(grid)
         # Use the pinned Altimeter knot spacing, affinely scaled for other grids.
         native = np.array([6, 13, 21.974304, 25.269434, 33.012802, 39.290993, 48, 55])
@@ -32,12 +36,12 @@ class SplineFit:
             raise ValueError("energy grid cannot resolve four independent spline coefficients")
         # A nonnegative least-squares optimum is the unrestricted projection
         # or lies on a face of the positive orthant. Only four coefficients.
-        self.projections = []
+        self.projections: list[tuple[NDArray[np.intp], NDArray[np.float64]]] = []
         for mask in range(15, 0, -1):
             cols = np.flatnonzero(mask & (1 << np.arange(4)))
             self.projections.append((cols, np.linalg.pinv(self.design[:, cols])))
 
-    def fit(self, observations):
+    def fit(self, observations: ArrayLike) -> NDArray[np.float32]:
         """Return one set of nonnegative coefficients per fragment (rows by NCE)."""
         y = np.asarray(observations, dtype=np.float64)
         if y.ndim != 2 or y.shape[1] != len(self.grid) or not np.isfinite(y).all() or (y < 0).any():
@@ -66,15 +70,15 @@ def fitter(grid: tuple[float, ...]) -> SplineFit:
     return SplineFit(grid)
 
 
-def _matrix(table, column, size):
-    return table[column].combine_chunks().flatten().to_numpy().reshape(-1, size)
+def _matrix(table: pa.Table, column: str, size: int) -> NDArray[np.float32]:
+    return np.asarray(pc.list_flatten(table[column]).to_numpy(), dtype=np.float32).reshape(-1, size)
 
 
-def evaluate_intensity(peaks: pa.Table, nce: float) -> np.ndarray:
+def evaluate_intensity(peaks: pa.Table, nce: float) -> NDArray[Any]:
     """Evaluate saved peaks in native units. A fixed library returns its one intensity."""
     check_nce(nce)
     if "coefficients" not in peaks.column_names:
-        return peaks["intensity"].to_numpy()
+        return cast(NDArray[Any], peaks["intensity"].to_numpy())
     info = json.loads((peaks.schema.metadata or {}).get(b"collision_energy", b"{}"))
     if info.get("kind") == "fitted" and not info["grid"][0] <= nce <= info["grid"][-1]:
         raise ValueError("NCE outside fitted range")
@@ -86,16 +90,23 @@ def evaluate_intensity(peaks: pa.Table, nce: float) -> np.ndarray:
     return np.maximum(_matrix(peaks, "coefficients", 4) @ _basis(knots[0], [nce])[0], 0)
 
 
-def _attach(peaks, coefficients, knots):
+def _attach(
+    peaks: pa.Table, coefficients: NDArray[np.float32], knots: NDArray[np.float32]
+) -> pa.Table:
     for name, values, size in (
         ("coefficients", coefficients, 4),
         ("knots", np.broadcast_to(knots, (len(peaks), 8)), 8),
     ):
-        peaks = peaks.append_column(name, pa.FixedSizeListArray.from_arrays(values.ravel(), size))
+        peaks = peaks.append_column(
+            name,
+            cast(
+                "pa.Array[Any]", pa.FixedSizeListArray.from_arrays(pa.array(values.ravel()), size)
+            ),
+        )
     return peaks
 
 
-def align(reference, other):
+def align(reference: pa.Table, other: pa.Table) -> pa.Table:
     """Align by precursor and full ion annotation. Never equate missing peaks with zero."""
     fields = ["id", "annotation", "mz"]
     if reference.select(fields).equals(other.select(fields)):
@@ -110,7 +121,12 @@ def align(reference, other):
         index.get(k, -1)
         for k in zip(reference["id"].to_pylist(), reference["annotation"].to_pylist(), strict=True)
     ]
-    if len(index) != len(other) or len(set(order)) != len(other) or -1 in order:
+    if (
+        len(reference) != len(other)
+        or len(index) != len(other)
+        or len(set(order)) != len(other)
+        or -1 in order
+    ):
         raise ValueError("fragment identities changed across energies")
     aligned = other.take(order)
     if not aligned.select(fields).equals(reference.select(fields)):
@@ -118,14 +134,21 @@ def align(reference, other):
     return aligned
 
 
-def _replace(table, name, array):
+def _replace(table: pa.Table, name: str, array: pa.Array[Any]) -> pa.Table:
     return table.set_column(table.column_names.index(name), name, array)
 
 
 class Fixed:
     kind = "fixed"
 
-    def predict(self, adapter, infer, peptides, rows, ids):
+    def predict(
+        self,
+        adapter: Any,
+        infer: Any,
+        peptides: Sequence[Peptide],
+        rows: Sequence[dict[str, Any]],
+        ids: pa.ChunkedArray[Any],
+    ) -> pa.Table:
         return adapter.predict(infer, peptides, rows, ids)
 
 
@@ -136,20 +159,30 @@ class Native(Fixed):
 class Fitted:
     kind = "fitted"
 
-    def __init__(self, grid):
+    def __init__(self, grid: tuple[float, ...]):
         self.fit = fitter(grid)
 
-    def predict(self, adapter, infer, peptides, rows, ids):
-        first = None
-        values = []
+    def predict(
+        self,
+        adapter: Any,
+        infer: Any,
+        peptides: Sequence[Peptide],
+        rows: Sequence[dict[str, Any]],
+        ids: pa.ChunkedArray[Any],
+    ) -> pa.Table:
+        first: pa.Table | None = None
+        values: list[NDArray[Any]] = []
         for nce in self.fit.grid:
-            peaks = adapter.predict(infer, peptides, [dict(row, nce=nce) for row in rows], ids)
+            peaks: pa.Table = adapter.predict(
+                infer, peptides, [dict(row, nce=nce) for row in rows], ids
+            )
             if first is None:
                 first = peaks
-            values.append(align(first, peaks)["intensity"].to_numpy())
+            values.append(np.asarray(align(first, peaks)["intensity"].to_numpy(), dtype=np.float32))
+        assert first is not None
         coef = self.fit.fit(np.column_stack(values))
         ref = np.asarray([r["nce"] for r in rows])
-        positions = pc.index_in(first["id"], value_set=ids).to_numpy()
+        positions = np.asarray(pc.index_in(first["id"], value_set=ids).to_numpy(), dtype=np.intp)
         basis = _basis(self.fit.knots, ref)
         intensity = np.einsum("ij,ij->i", coef, basis[positions])
         first = _replace(first, "nce", pa.array(ref[positions], type=pa.float64()))
@@ -160,7 +193,9 @@ class Fitted:
 class EnergyPredictor:
     """One weight load and one length ordering for all energies of a batch."""
 
-    def __init__(self, adapter: Any, settings: CollisionEnergy, *, pioneer=False, raw=False):
+    def __init__(
+        self, adapter: Any, settings: CollisionEnergy, *, pioneer: bool = False, raw: bool = False
+    ):
         self.adapter = adapter
         self.name = adapter.name
         self.open = adapter.open
@@ -181,12 +216,12 @@ class EnergyPredictor:
             adapter.retain_splines = self.strategy.kind == "native"
         if self.strategy.kind != "fixed" and isinstance(adapter, (Altimeter, UniSpec)):
             adapter.peak_limit = None
-        self.info = {"kind": self.strategy.kind, "ranking": self.ranking}
+        self.info: dict[str, Any] = {"kind": self.strategy.kind, "ranking": self.ranking}
         if self.strategy.kind == "fitted" or self.ranking == "area":
             self.info["grid"] = list(settings.energies)
         self.metadata = {**adapter.metadata, "collision_energy": json.dumps(self.info)}
 
-    def validate(self, peptide, row):
+    def validate(self, peptide: Peptide, row: dict[str, Any]) -> None:
         if self.raw and "nce" in self.adapter.fields:
             row["nce"] = self.settings.reference_nce or 30.0
         self.adapter.validate(peptide, row)
@@ -194,7 +229,13 @@ class EnergyPredictor:
         if self.strategy.kind == "fitted" and not grid[0] <= row["nce"] <= grid[-1]:
             raise ValueError("reference NCE outside fitted range")
 
-    def predict(self, infer, peptides, rows, ids):
+    def predict(
+        self,
+        infer: Any,
+        peptides: Sequence[Peptide],
+        rows: Sequence[dict[str, Any]],
+        ids: pa.ChunkedArray[Any],
+    ) -> pa.Table:
         peaks = self.strategy.predict(self.adapter, infer, peptides, rows, ids)
         if self.ranking == "area":
             grid = self.settings.energies

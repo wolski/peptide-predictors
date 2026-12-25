@@ -1,8 +1,15 @@
 # Adapted for direct calls from wilhelm-lab/koina, commit d17616997e45f6684a41a898c598e85d06130397. Apache 2.0.
 # Removed Triton plumbing and pointed data paths to staged local copies.
+from functools import reduce
+from operator import add
 from pathlib import Path
 
 import numpy as np
+
+
+def _mass_sum(values):
+    """Preserve UniSpec's left-to-right accumulation across Python versions."""
+    return reduce(add, values, 0.0)
 
 
 def NCE2eV(nce, mz, charge, instrument="lumos"):
@@ -168,11 +175,11 @@ class UniSpecMath:
             ion = ion.split("-")
             nl = self.mass[ion[1]] if len(ion) > 1 else 0
             [start, extent] = [int(z) for z in ion[0][3:].split(">")]
-            modmass = sum(
+            modmass = _mass_sum(
                 [ms[1] for ms in modlst if ((ms[0] >= start) & (ms[0] < (start + extent)))]
             )
             return (
-                sum([self.mass[aa] for aa in seq[start : start + extent]])
+                _mass_sum([self.mass[aa] for aa in seq[start : start + extent]])
                 - nl
                 + iso * isomass
                 + self.mass["i"]
@@ -216,26 +223,26 @@ class UniSpecMath:
                 nl -= mult * self.mass[item]
 
         if let == "a":
-            sm = sum([self.mass[aa] for aa in seq[:num]])
-            modmass = sum(
+            sm = _mass_sum([self.mass[aa] for aa in seq[:num]])
+            modmass = _mass_sum(
                 [mod[1] for mod in modlst if num > mod[0]]
             )  # if modification is before extent from n terminus
             return self.mass["i"] + (sm + modmass - self.mass["CO"] + nl + iso * isomass) / charge
         elif let == "b":
-            sm = sum([self.mass[aa] for aa in seq[:num]])
-            modmass = sum(
+            sm = _mass_sum([self.mass[aa] for aa in seq[:num]])
+            modmass = _mass_sum(
                 [mod[1] for mod in modlst if num > mod[0]]
             )  # if modification is before extent from n terminus
             return self.mass["i"] + (sm + modmass + nl + iso * isomass) / charge
         elif let == "p":
             # p eq.: proton + (aa+H2O+mods+i)/charge
-            sm = sum([self.mass[aa] for aa in seq])
+            sm = _mass_sum([self.mass[aa] for aa in seq])
             charge = int(pcharge) if ((charge == 1) & ("^1" not in ion)) else charge
-            modmass = sum([mod[1] for mod in modlst])  # add all modifications
+            modmass = _mass_sum([mod[1] for mod in modlst])  # add all modifications
             return self.mass["i"] + (sm + self.mass["H2O"] + modmass + nl + iso * isomass) / charge
         elif let == "y":
-            sm = sum([self.mass[aa] for aa in seq[-num:]])
-            modmass = sum(
+            sm = _mass_sum([self.mass[aa] for aa in seq[-num:]])
+            modmass = _mass_sum(
                 [mod[1] for mod in modlst if ((len(seq) - num) <= mod[0])]
             )  # if modification is before extent from c terminus
             return (

@@ -97,3 +97,15 @@ Copy each completed run to the same host under `$work/amd64` and `$work/arm64` r
 docker run "${options[@]}" -v "$work:/work:ro" \
   --entrypoint python "$id" /opt/benchmarks/compare.py /work/amd64 /work/arm64
 ```
+
+## Benchmark collision energy on the frozen HYE input
+
+Use the [energy benchmark](../benchmarks/linux/energy_benchmark.py) with the 48 archived HYE shards in `precursors/` and their `metadata/precursors.sha256` file. Set `hye` to the parent of these directories and supply the complete model pack. The command creates a new output directory and runs on the local CPU with networking disabled.
+
+```bash
+docker run "${options[@]}" --cpus=24 --memory=96g -e POLARS_MAX_THREADS=1 -e RAYON_NUM_THREADS=1 \
+  -e REVISION="$rev" -v "$hye:/input:ro" -v "$work:/work" --entrypoint python "$id" \
+  /opt/benchmarks/energy_benchmark.py --out /work/held-out --count 2048
+```
+
+Each energy-conditioned model is evaluated on the same 2,048 precursor IDs. The fitting grid runs from 20 to 41 in increments of 3. Held-out energies run from 21 to 39 in increments of 3. The control is the original NCE 29 spectrum. The benchmark also refits Altimeter and checks MS²PIP's fixed output. It saves the input selection, weights, original spectra, fits, spectrum-level metrics, per-energy and pooled summaries and worker timings. The comparison uses intact b/y ions before peak ranking. Spectral angle similarity is 1 − 2 arccos(cosine) / π. Mean absolute intensity error uses a base peak of one per spectrum. Top-12 overlap uses the number of positive original peaks if fewer than twelve. Check empty counts alongside all summary statistics.
