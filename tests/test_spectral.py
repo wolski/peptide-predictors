@@ -251,4 +251,5 @@ def test_stage4_defaults_and_overrides(tmp_path, capsys):
     fasta.write_text(">sp|P1|ONE_HUMAN\nAAAACLDKWGDIEFPPPFGR\n")
     main(["library", "--fasta", str(fasta), "--dry-run", "--ms2-model", "unispec"])
     report = json.loads(capsys.readouterr().out)
+    assert report["threads"].keys() == report["models"].keys()
     assert report["fit_grid"] == list(DEFAULT_GRID) and report["ms2_evaluations_per_precursor"] == 8

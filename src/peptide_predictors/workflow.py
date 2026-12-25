@@ -7,11 +7,8 @@ from __future__ import annotations
 import hashlib
 import json
 import math
-import os
 import re
 from collections import Counter
-from collections.abc import Generator
-from contextlib import contextmanager
 from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -30,6 +27,7 @@ from pyteomics.mass import (  # pyright: ignore[reportMissingTypeStubs]
 from . import _adapter, core  # pyright: ignore[reportPrivateUsage]
 from .config import Fragments, PredictionConfig, capabilities
 from .energy import EnergyPredictor
+from .parallelism import thread_counts
 from .ptm import SHIFTS
 from .registry import model_root, verify
 from .torch_models import Altimeter, UniSpec
@@ -213,23 +211,6 @@ def select_fragments(
     return table.take(order[keep[order]])
 
 
-@contextmanager
-def _threads(count: int | None) -> Generator[None, None, None]:
-    """Scope runtime startup hints to this request."""
-    keys = ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS", "TF_NUM_INTRAOP_THREADS")
-    saved = {key: os.environ.get(key) for key in keys}
-    if count:
-        os.environ.update(dict.fromkeys(keys, str(count)))
-    try:
-        yield
-    finally:
-        for key, value in saved.items():
-            if value is None:
-                os.environ.pop(key, None)
-            else:
-                os.environ[key] = value
-
-
 def _digest(path: Path) -> str:
     with path.open("rb") as handle:
         return hashlib.file_digest(handle, "sha256").hexdigest()
@@ -276,7 +257,9 @@ def predict(
     size = cfg.runtime.batch_size
     prepared = {k: core.validate(selected, a, size) for k, a in adapters.items()}
     verified = {name: verify(name, model_dir) for name in set(tasks.values())}
+    counts = thread_counts(tasks, cfg.runtime.threads)
     report: dict[str, Any] = {
+        "threads": counts,
         "inputs": inputs,
         "input_rows": len(table),
         "selected_rows": len(selected),
@@ -292,22 +275,22 @@ def predict(
     if isinstance(ms2, UniSpec) and cfg.fragments.charges:
         unispec_charges = {row["id"]: row["charge"] for row in prepared["ms2"][0]}
     outputs: dict[str, pa.Table] = {}
-    with _threads(cfg.runtime.threads):
-        for task, adapter in adapters.items():
-            transform = (
-                partial(select_fragments, f=cfg.fragments, unispec_charges=unispec_charges)
-                if filtering and task == "ms2"
-                else None
-            )
-            outputs[task] = core.execute(
-                selected,
-                adapter,
-                size,
-                prepared[task],
-                verified[adapter.name],
-                cfg.runtime.sort_by_length,
-                transform,
-            )
+    for task, adapter in adapters.items():
+        transform = (
+            partial(select_fragments, f=cfg.fragments, unispec_charges=unispec_charges)
+            if filtering and task == "ms2"
+            else None
+        )
+        outputs[task] = core.execute(
+            selected,
+            adapter,
+            size,
+            prepared[task],
+            verified[adapter.name],
+            cfg.runtime.sort_by_length,
+            transform,
+            threads=counts[task],
+        )
     if filtering:
         peaks = outputs["ms2"]
         if not len(peaks):

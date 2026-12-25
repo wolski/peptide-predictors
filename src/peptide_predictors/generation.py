@@ -15,6 +15,7 @@ from . import _adapter, core
 from .config import PredictionConfig
 from .energy import NATIVE_KNOTS, EnergyPredictor
 from .mumdia import MuMDIA
+from .parallelism import thread_counts
 from .pioneer import Pioneer
 from .registry import MODELS, verify
 from .spectral import Spectra, candidates, checksum
@@ -51,6 +52,7 @@ def generate(
     targets = pl.from_arrow(selected)
     ions = identities(targets, cfg.library.prepare_for, stage)
     tasks = cfg.predictors.enabled()
+    counts = thread_counts(tasks, cfg.runtime.threads)
     verified = {k: verify(v, model_dir) for k, v in tasks.items()}
     source = None
     calibration = None
@@ -89,6 +91,7 @@ def generate(
             core.validate(selected, adapter, size),
             verified[task],
             cfg.runtime.sort_by_length,
+            threads=counts[task],
         )
         cols = ["rt"] if task == "rt" else ["ccs", "predicted_im"]
         values = pl.from_arrow(result.select(["id", *cols])).rename({"id": "pair"})
@@ -106,6 +109,7 @@ def generate(
         "settings": cfg.model_dump(exclude={"output"}),
         "prepared_for": cfg.library.prepare_for,
         "models": tasks,
+        "threads": counts,
         "model_versions": {k: MODELS[v]["version"] for k, v in tasks.items()},
         "weights": {key: v[1] for key, v in verified.items()},
         "calibration_sha256": calibration,
@@ -122,7 +126,9 @@ def generate(
     }
 
     def batches() -> Iterator[pl.DataFrame]:
-        for result in core.predict_batches(unique, ms2, size, prepared, verified["ms2"][0], order):
+        for result in core.predict_batches(
+            unique, ms2, size, prepared, verified["ms2"][0], order, counts["ms2"]
+        ):
             frame = pl.from_arrow(result)
             if (
                 "knots" in frame

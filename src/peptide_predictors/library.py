@@ -20,10 +20,10 @@ from .diann import Diann
 from .energy import fitter
 from .generation import generate
 from .mumdia import MuMDIA
+from .parallelism import thread_counts
 from .pioneer import Pioneer
 from .registry import MODELS
 from .spectral import Spectra, checksum, publish
-from .workflow import _threads
 
 
 @dataclass(frozen=True)
@@ -330,6 +330,7 @@ def library(
                     **data,
                     "library": cfg.library.model_dump(),
                     "models": cfg.predictors.enabled(),
+                    "threads": thread_counts(cfg.predictors.enabled(), cfg.runtime.threads),
                     "nce": cfg.instrument.nce,
                     "fit_grid": grid if model != "altimeter" else None,
                     "ms2_evaluations_per_precursor": len(grid)
@@ -351,7 +352,6 @@ def library(
     with (
         TemporaryDirectory(dir=out_lib.parent) as temp,
         redirect_stdout(sys.stderr),
-        _threads(cfg.runtime.threads),
     ):
         stage = Path(temp)
         dataset = stage / "dataset"

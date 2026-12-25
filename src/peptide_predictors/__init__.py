@@ -50,14 +50,14 @@ def predict_rt(
     calibration: pa.Table | None = None,
 ) -> pa.Table:
     """Predict retention. Optional DeepLC calibration requires peptidoform and rt_minutes."""
-    return run(peptides, _adapter("rt", model, calibration), model_dir, batch_size)
+    return run(peptides, _adapter("rt", model, calibration), model_dir, batch_size, task="rt")
 
 
 def predict_ms2(
     precursors: pa.Table, *, model: str, model_dir: str | Path | None = None, batch_size: int = 128
 ) -> pa.Table:
     """Predict annotated spectra at the selected model's energy settings."""
-    return run(precursors, _adapter("ms2", model), model_dir, batch_size)
+    return run(precursors, _adapter("ms2", model), model_dir, batch_size, task="ms2")
 
 
 def predict_splines(
@@ -68,7 +68,7 @@ def predict_splines(
     batch_size: int = 128,
 ) -> pa.Table:
     """Return native or fitted curves, or one intensity for an energy-independent model."""
-    return run(precursors, _adapter("splines", model), model_dir, batch_size)
+    return run(precursors, _adapter("splines", model), model_dir, batch_size, task="splines")
 
 
 def predict_im(
@@ -79,4 +79,4 @@ def predict_im(
     batch_size: int = 128,
 ) -> pa.Table:
     """Return CCS and inverse reduced mobility for each precursor."""
-    return run(precursors, _adapter("im", model), model_dir, batch_size)
+    return run(precursors, _adapter("im", model), model_dir, batch_size, task="im")

@@ -1,6 +1,6 @@
 # Peptide predictors
 
-Use a common Arrow API or a Parquet command line to predict retention, annotated MS2 spectra, collision-energy splines, CCS and inverse mobility on a local CPU. The [registry](src/peptide_predictors/weights.json) contains 22 model identifiers. It pins each file by SHA-256 and records provenance, supported tasks and the level of testing. Predictions never initiate a model download.
+Use a common Arrow API or a Parquet command line to predict retention, annotated MS2 spectra, collision-energy splines, CCS and inverse mobility on a local CPU. The [registry](src/peptide_predictors/weights.json) contains 22 model identifiers. It pins each file by SHA-256 and records provenance, supported tasks and the level of testing. The [measured thread recommendations](docs/guide/threads.md) use at most half the available cores per prediction job, with a minimum of one. Predictions never initiate a model download.
 
 The [Linux CPU image](https://github.com/wolski/peptide-predictors/pkgs/container/peptide-predictors) supports x86-64 and ARM64. The predictor and [protein-fasta](https://github.com/anndata-omics-bridge/protein-fasta) use one Python 3.12 environment with Cyclopts 5. See [offline deployment](docs/docker.md).
 

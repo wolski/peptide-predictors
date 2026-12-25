@@ -191,7 +191,8 @@ class Runtime(Settings):
     offline: Literal[True] = True
     batch_size: PositiveInt = 128
     threads: PositiveInt | None = Field(
-        default=None, description="CPU thread hint for newly initialized runtimes."
+        default=None,
+        description="Leave blank for measured per-model defaults. All requests use at most half the available cores, with a minimum of one.",
     )
     sort_by_length: Literal["auto", "always", "never"] = "auto"
 

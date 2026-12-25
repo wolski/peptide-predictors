@@ -7,7 +7,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
-from peptide_predictors import core, workflow
+from peptide_predictors import core, parallelism, workflow
 from peptide_predictors.cli import main
 from peptide_predictors.config import Fragments, PredictionConfig
 from peptide_predictors.workflow import predict, select_fragments, select_precursors
@@ -105,6 +105,7 @@ def test_peak_selection():
 @pytest.fixture
 def fixed_results(monkeypatch):
     """Recorded stand-ins exercise sorting, batching and file I/O without inference."""
+    monkeypatch.setattr(parallelism, "_cores", lambda: 4)
     seen = []
 
     def fixture(task, name, reference=None):
@@ -183,6 +184,7 @@ def test_configured_run(tmp_path, monkeypatch, capsys, fixed_results, model):
     assert os.environ["OMP_NUM_THREADS"] == "4"
     assert fixed_results[:2] == [("rt", [12, 7]), ("rt", [36])]
     assert report["excluded"] == {"fragments": 1}
+    assert report["threads"] == {"ms2": 2, "im": 2, "rt": 2}
     assert json.loads((dest / "manifest.json").read_text()) == report
     assert (dest / "config.json").read_text().strip() == cfg.model_dump_json(indent=2)
     assert (
@@ -246,9 +248,6 @@ def test_input_schema_and_empty_selection():
     cfg.peptides.min_length = 10
     with pytest.raises(ValueError, match="no precursors"):
         select_precursors(base, cfg)
-    old = dict(os.environ)
-    with workflow._threads(None):
-        assert dict(os.environ) == old
 
 
 def test_precursor_fragment_charge():

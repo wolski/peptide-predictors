@@ -1,5 +1,8 @@
 {
   "chronologer": {
+    "recommended_threads": {
+      "rt": {"darwin-arm64": 4, "linux-arm64": 16, "linux-x86_64": 8}
+    },
     "tasks": [
       "rt"
     ],
@@ -15,6 +18,10 @@
     "validation": "reference"
   },
   "altimeter": {
+    "recommended_threads": {
+      "ms2": {"darwin-arm64": 6, "linux-arm64": 64, "linux-x86_64": 32},
+      "splines": {"darwin-arm64": 5, "linux-arm64": 64, "linux-x86_64": 32}
+    },
     "tasks": [
       "ms2",
       "splines"
@@ -31,6 +38,9 @@
     "validation": "reference-with-corrected-immonium-masses"
   },
   "unispec": {
+    "recommended_threads": {
+      "ms2": {"darwin-arm64": 6, "linux-arm64": 64, "linux-x86_64": 32}
+    },
     "library_sampling": {
       "grid": [20, 23, 26, 29, 32, 35, 38, 41],
       "four_point_candidate": [20, 26, 32, 41],
@@ -52,6 +62,9 @@
     "validation": "reference"
   },
   "prosit-2020-hcd": {
+    "recommended_threads": {
+      "ms2": {"darwin-arm64": 6, "linux-arm64": 32, "linux-x86_64": 32}
+    },
     "library_sampling": {
       "grid": [20, 28, 34, 41],
       "four_point_candidate": [20, 28, 34, 41],
@@ -73,6 +86,9 @@
     "validation": "reference"
   },
   "prosit-2023-timstof": {
+    "recommended_threads": {
+      "ms2": {"darwin-arm64": 6, "linux-arm64": 64, "linux-x86_64": 16}
+    },
     "library_sampling": {
       "grid": [20, 28, 34, 41],
       "four_point_candidate": [20, 28, 34, 41],
@@ -96,6 +112,9 @@
     "validation": "reference"
   },
   "deeplc": {
+    "recommended_threads": {
+      "rt": {"darwin-arm64": 7, "linux-arm64": 16, "linux-x86_64": 16}
+    },
     "tasks": [
       "rt"
     ],
@@ -111,6 +130,9 @@
     "validation": "native-package"
   },
   "im2deep": {
+    "recommended_threads": {
+      "im": {"darwin-arm64": 7, "linux-arm64": 64, "linux-x86_64": 16}
+    },
     "tasks": [
       "im"
     ],
@@ -126,6 +148,9 @@
     "validation": "native-package"
   },
   "prosit-2024-ptm": {
+    "recommended_threads": {
+      "ms2": {"darwin-arm64": 6, "linux-arm64": 32, "linux-x86_64": 32}
+    },
     "library_sampling": {
       "grid": [20, 28, 34, 41],
       "four_point_candidate": [20, 28, 34, 41],
@@ -151,6 +176,9 @@
     "encoder": "atom-counts"
   },
   "prosit-2024-ptm-irt": {
+    "recommended_threads": {
+      "rt": {"darwin-arm64": 7, "linux-arm64": 32, "linux-x86_64": 32}
+    },
     "tasks": [
       "rt"
     ],
@@ -171,6 +199,9 @@
     "note": "Experimental. The shared 2024 iRT archive misses the published 1e-6 tolerance on arm64."
   },
   "prosit-2025-40ptm": {
+    "recommended_threads": {
+      "ms2": {"darwin-arm64": 7, "linux-arm64": 32, "linux-x86_64": 32}
+    },
     "library_sampling": {
       "grid": [20, 28, 34, 41],
       "four_point_candidate": [20, 28, 34, 41],
@@ -196,6 +227,9 @@
     "encoder": "atom-counts"
   },
   "prosit-2025-40ptm-irt": {
+    "recommended_threads": {
+      "rt": {"darwin-arm64": 1, "linux-arm64": 1, "linux-x86_64": 32}
+    },
     "tasks": [
       "rt"
     ],
@@ -215,6 +249,9 @@
     "encoder": "atom-counts"
   },
   "prosit-2025-22ptm": {
+    "recommended_threads": {
+      "ms2": {"darwin-arm64": 5, "linux-arm64": 32, "linux-x86_64": 32}
+    },
     "library_sampling": {
       "grid": [20, 28, 34, 41],
       "four_point_candidate": [20, 28, 34, 41],
@@ -240,6 +277,9 @@
     "encoder": "atom-counts"
   },
   "prosit-2025-22ptm-irt": {
+    "recommended_threads": {
+      "rt": {"darwin-arm64": 7, "linux-arm64": 32, "linux-x86_64": 16}
+    },
     "tasks": [
       "rt"
     ],
@@ -260,6 +300,9 @@
     "note": "Experimental. The shared 2024 iRT archive misses the published 1e-6 tolerance on arm64."
   },
   "prosit-2025-ptm1": {
+    "recommended_threads": {
+      "ms2": {"darwin-arm64": 6, "linux-arm64": 32, "linux-x86_64": 16}
+    },
     "library_sampling": {
       "grid": [20, 28, 34, 41],
       "four_point_candidate": [20, 28, 34, 41],
@@ -285,6 +328,9 @@
     "encoder": "lactylation"
   },
   "prosit-2025-ptm1-irt": {
+    "recommended_threads": {
+      "rt": {"darwin-arm64": 5, "linux-arm64": 32, "linux-x86_64": 32}
+    },
     "tasks": [
       "rt"
     ],
@@ -304,6 +350,9 @@
     "encoder": "lactylation"
   },
   "prosit-2025-ptm2": {
+    "recommended_threads": {
+      "ms2": {"darwin-arm64": 6, "linux-arm64": 64, "linux-x86_64": 16}
+    },
     "library_sampling": {
       "grid": [20, 26, 34, 41],
       "four_point_candidate": [20, 26, 34, 41],
@@ -330,6 +379,9 @@
     "note": "Standard residues, C[UNIMOD:4] and M[UNIMOD:35] only. The private label 9990 has no verified mass."
   },
   "prosit-2025-ptm2-irt": {
+    "recommended_threads": {
+      "rt": {"darwin-arm64": 5, "linux-arm64": 32, "linux-x86_64": 32}
+    },
     "tasks": [
       "rt"
     ],
@@ -350,6 +402,9 @@
     "note": "Standard residues, C[UNIMOD:4] and M[UNIMOD:35] only. The private label 9990 has no verified mass."
   },
   "prosit-2025-lac": {
+    "recommended_threads": {
+      "ms2": {"darwin-arm64": 6, "linux-arm64": 64, "linux-x86_64": 32}
+    },
     "library_sampling": {
       "grid": [20, 28, 34, 41],
       "four_point_candidate": [20, 28, 34, 41],
@@ -375,6 +430,9 @@
     "encoder": "lactylation"
   },
   "prosit-2025-lac-irt": {
+    "recommended_threads": {
+      "rt": {"darwin-arm64": 6, "linux-arm64": 32, "linux-x86_64": 32}
+    },
     "tasks": [
       "rt"
     ],
@@ -394,6 +452,11 @@
     "encoder": "lactylation"
   },
   "alphapeptdeep": {
+    "recommended_threads": {
+      "rt": {"darwin-arm64": 1, "linux-arm64": 2, "linux-x86_64": 1},
+      "ms2": {"darwin-arm64": 4, "linux-arm64": 16, "linux-x86_64": 8},
+      "im": {"darwin-arm64": 3, "linux-arm64": 2, "linux-x86_64": 1}
+    },
     "library_sampling": {
       "grid": [20, 23, 26, 29, 32, 35, 38, 41],
       "four_point_candidate": [20, 26, 32, 41],
@@ -417,6 +480,10 @@
     "validation": "native-package"
   },
   "ms2pip-hcd2021": {
+    "max_threads": 32,
+    "recommended_threads": {
+      "ms2": {"darwin-arm64": 7, "linux-arm64": 32, "linux-x86_64": 32}
+    },
     "tasks": [
       "ms2"
     ],
@@ -436,6 +503,9 @@
     "validation": "native-package"
   },
   "prosit-2026-metamorpheus": {
+    "recommended_threads": {
+      "ms2": {"darwin-arm64": 3, "linux-arm64": 32, "linux-x86_64": 8}
+    },
     "library_sampling": {
       "grid": [20, 23, 26, 29, 32, 35, 38, 41],
       "four_point_candidate": [20, 28, 35, 41],

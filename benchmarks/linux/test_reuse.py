@@ -56,6 +56,8 @@ def test_reuse(tmp_path, model, kind, calls, fasta, monkeypatch):
     lib = Path(report["library"])
     before = {p.name: checksum(p) for p in lib.iterdir()}
     meta = json.loads((lib / "manifest.json").read_text())
+    assert meta["threads"] == report["threads"]
+    assert meta["threads"].keys() == meta["models"].keys()
     assert meta["collision_energy"]["kind"] == kind
     assert meta["ms2_evaluations_per_precursor"] == calls
     assert meta["targets"] == 3 and meta["decoys"] == 6

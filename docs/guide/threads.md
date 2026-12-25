@@ -1,0 +1,55 @@
+# Choosing CPU threads
+
+With `runtime.threads` omitted or set to `null`, the predictor looks up a measured thread count for the current platform, model and task. It does no tuning at startup. An unmeasured platform defaults to one. A positive integer requests the same count for each task.
+
+Both choices are limited to half the available cores, rounded down with a minimum of one. An eight-core machine uses at most four prediction threads per task. Linux counts physical cores in the process affinity mask and checks visible cgroup v1 and v2 CPU quotas, including parent quotas. macOS uses physical cores. MS²PIP also has an upstream ceiling of 32.
+
+```json
+{"runtime":{"threads":null,"batch_size":128}}
+```
+
+Inspect `threads` in the `predict --dry-run` or `library --dry-run` output and in the run manifest. The raw API and individual commands record each count in the Arrow schema metadata. Fitted splines use the underlying MS2 adapter’s setting. The native Altimeter spline API has its own measurement.
+
+## Recommended counts before applying the local limit
+
+| Model | Task | macOS ARM64 | Linux x86-64 | Linux ARM64 |
+|---|---|---:|---:|---:|
+| `alphapeptdeep` | im | 3 | 1 | 2 |
+| `alphapeptdeep` | ms2 | 4 | 8 | 16 |
+| `alphapeptdeep` | rt | 1 | 1 | 2 |
+| `altimeter` | ms2 | 6 | 32 | 64 |
+| `altimeter` | splines | 5 | 32 | 64 |
+| `chronologer` | rt | 4 | 8 | 16 |
+| `deeplc` | rt | 7 | 16 | 16 |
+| `im2deep` | im | 7 | 16 | 64 |
+| `ms2pip-hcd2021` | ms2 | 7 | 32 | 32 |
+| `prosit-2020-hcd` | ms2 | 6 | 32 | 32 |
+| `prosit-2023-timstof` | ms2 | 6 | 16 | 64 |
+| `prosit-2024-ptm` | ms2 | 6 | 32 | 32 |
+| `prosit-2024-ptm-irt` | rt | 7 | 32 | 32 |
+| `prosit-2025-22ptm` | ms2 | 5 | 32 | 32 |
+| `prosit-2025-22ptm-irt` | rt | 7 | 16 | 32 |
+| `prosit-2025-40ptm` | ms2 | 7 | 32 | 32 |
+| `prosit-2025-40ptm-irt` | rt | 1 | 32 | 1 |
+| `prosit-2025-lac` | ms2 | 6 | 32 | 64 |
+| `prosit-2025-lac-irt` | rt | 6 | 32 | 32 |
+| `prosit-2025-ptm1` | ms2 | 6 | 16 | 32 |
+| `prosit-2025-ptm1-irt` | rt | 5 | 32 | 32 |
+| `prosit-2025-ptm2` | ms2 | 6 | 16 | 64 |
+| `prosit-2025-ptm2-irt` | rt | 5 | 32 | 32 |
+| `prosit-2026-metamorpheus` | ms2 | 3 | 8 | 32 |
+| `unispec` | ms2 | 6 | 32 | 64 |
+
+## Measurement method
+
+We ran all 25 tasks across 22 registry entries on a 14-core M4 Pro, a 64-core EPYC 9554 and a 192-core Ampere server. Measurements used one network-disabled native macOS process or the corresponding [GitHub CPU image](https://github.com/wolski/peptide-predictors/actions/runs/51796460180) with Docker networking disabled. Input was the same sorted batch of 128 human, yeast and E. coli precursors across all models, with NCE 30 for conditioned spectra. For UniSpec we used the intact b/y projection. Altimeter used all valid fragments.
+
+Each setting used a fresh runtime, one warm-up and three or five timed predictions. We measured median throughput with model loading, input validation, file I/O and spline fitting excluded. The Mac tested every count through seven. Linux tested powers of two and the half-core ceiling. The 95% rule selects the smallest tested count reaching at least 95% of the best eligible throughput. Eligibility requires identical output identities and finite predictions within 1e-6 absolute plus 1e-5 relative tolerance of one thread.
+
+The sweep covered 523 settings. Prosit 2025 40PTM iRT stayed at one on both ARM platforms because one of 128 predictions missed tolerance at each higher count. The MS2 model passed its separate checks. [Aggregate timing data](https://github.com/wolski/peptide-predictors/blob/main/benchmarks/thread_scaling.csv) includes the excluded measurements.
+
+## Scope
+
+These recommendations reflect the tested CPUs, batch size, libraries and model versions. They are throughput estimates for inference. End-to-end timings also depend on load time, filtering and file formats. Host profiles transfer to other CPUs of the same architecture as a starting point.
+
+The limit applies to each job’s prediction pools. Independent processes, system helper threads, FASTA digestion and export can also use CPU. It does not reserve cores system-wide. The predictor runs model stages sequentially and restores previous environment variables after each stage. TensorFlow uses one inter-operation thread. If a loaded TensorFlow pool has a different size, the next model runs in a separate local process. MS²PIP also uses a separate process to isolate its OpenMP runtime. Each such process loads its model once and handles all its batches.

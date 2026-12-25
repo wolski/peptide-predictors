@@ -60,7 +60,7 @@ peptide-predictors predict precursors.parquet --config config.json --model-dir m
 
 Paths are relative to the current working directory. The target directory must be new. It receives one Parquet file per task, the resolved `config.json` and `manifest.json` with model versions, weight digests, input and output hashes, row counts and exclusions. Output rows retain the original ID type and precursor order. Join to the input on `id`.
 
-The runtime uses a local CPU. `batch_size` defaults to 128. `threads` sets OpenMP, MKL, OpenBLAS and TensorFlow CPU startup hints. Already initialized runtimes may retain their previous thread settings. `sort_by_length` accepts `auto`, `always` and `never`. Automatic mode sorts AlphaPeptDeep and MS²PIP globally and sorts Prosit 2026 when a sequence exceeds 30 residues.
+The runtime uses a local CPU. `batch_size` defaults to 128. Leave `runtime.threads` at `null` for the [measured per-model CPU settings](threads.md). Positive integer overrides and automatic settings both respect the half-core ceiling. Use `--dry-run` to inspect the resolved counts. `sort_by_length` accepts `auto`, `always` and `never`. Automatic mode sorts AlphaPeptDeep and MS²PIP globally and sorts Prosit 2026 when a sequence exceeds 30 residues.
 
 ## Python
 

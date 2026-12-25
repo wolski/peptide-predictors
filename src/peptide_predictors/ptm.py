@@ -13,6 +13,7 @@ import pyarrow as pa
 
 from ._koina import fragment_mz, ions, masking, rt
 from .core import STANDARD_MODS, check_charge, check_nce, spectrum
+from .model_runtime import TensorFlowCPU
 from .registry import MODELS
 
 COUNTS = json.loads((Path(__file__).parent / "_koina/data/ptm.json").read_text(encoding="utf-8"))
@@ -61,7 +62,7 @@ def _label_tokens(peptides):
     return tokens
 
 
-class PrositPTM:
+class PrositPTM(TensorFlowCPU):
     def __init__(self, name):
         self.name = name
         spec = MODELS[name]
@@ -96,7 +97,7 @@ class PrositPTM:
                 raise ValueError("expected Lumos, Astral or Eclipse")
 
     @contextmanager
-    def open(self, path):
+    def network(self, path):
         import tensorflow as tf
 
         if self.tokenized:
@@ -114,7 +115,7 @@ class PrositPTM:
                 inputs = {k: graph.get_tensor_by_name(v.name) for k, v in signature.inputs.items()}
                 (output,) = signature.outputs.values()
 
-                def evaluate(features):
+                def evaluate(**features):
                     if inputs.keys() != features.keys():
                         raise ValueError(f"incorrect PTM inputs, expected {list(inputs)}")
                     return session.run(
@@ -132,7 +133,7 @@ class PrositPTM:
             fn = model.signatures["serving_default"]
             spec = fn.structured_input_signature[1]
 
-            def infer(features):
+            def infer(**features):
                 if spec.keys() != features.keys():
                     raise ValueError(f"incorrect PTM inputs, expected {list(spec)}")
                 (out,) = fn(
@@ -163,7 +164,7 @@ class PrositPTM:
 
     def predict(self, infer, peptides, rows, ids):
         features = self.features(peptides, rows)
-        raw = infer(features)
+        raw = infer(**features)
         if not np.isfinite(raw).all():
             raise ValueError("nonfinite Prosit output")
         if self.is_rt:

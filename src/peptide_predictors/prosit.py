@@ -7,9 +7,10 @@ import numpy as np
 
 from ._koina import fragment_mz, ions, masking, rt
 from .core import check_charge, check_nce, spectrum
+from .model_runtime import TensorFlowCPU
 
 
-class Prosit:
+class Prosit(TensorFlowCPU):
     fields = ("charge", "nce")
     metadata: ClassVar[dict[str, str]] = {
         "normalization": "base peak after charge and length masking"
@@ -51,7 +52,7 @@ class PrositHCD(Prosit):
 
     @staticmethod
     @contextmanager
-    def open(path):
+    def network(path):
         import tensorflow as tf
 
         graphdef = tf.compat.v1.GraphDef()
@@ -74,7 +75,7 @@ class PrositTOF(Prosit):
 
     @staticmethod
     @contextmanager
-    def open(path):
+    def network(path):
         import tensorflow as tf
 
         with tf.device("/CPU:0"):

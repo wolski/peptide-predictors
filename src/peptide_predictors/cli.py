@@ -135,7 +135,7 @@ def _single(
         raise FileExistsError(f"output already exists: {output}")
     reference = pq.ParquetFile(calibration).read() if calibration else None
     adapter = _adapter(task, model, reference)
-    result = core.run(pq.ParquetFile(source).read(), adapter, model_dir, batch_size)
+    result = core.run(pq.ParquetFile(source).read(), adapter, model_dir, batch_size, task=task)
     with output.open("xb") as handle:
         pq.write_table(result, handle)
 

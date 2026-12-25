@@ -14,6 +14,7 @@ import numpy as np
 import pyarrow as pa
 import pyarrow.compute as pc
 
+from .parallelism import apply_torch_threads, thread_counts, thread_scope
 from .registry import MODELS, verify
 
 AA = r"[ACDEFGHIKLMNPQRSTVWY]"
@@ -79,10 +80,25 @@ def _length_order(adapter, peptides, policy="auto"):
 Prepared = tuple[list[dict[str, Any]], list[Peptide]]
 
 
-def run(table: pa.Table, adapter: Any, model_dir: str | Path | None, batch_size: int) -> pa.Table:
+def run(
+    table: pa.Table,
+    adapter: Any,
+    model_dir: str | Path | None,
+    batch_size: int,
+    *,
+    task: str | None = None,
+) -> pa.Table:
     """Validate the complete request before opening weights or loading a runtime."""
     prepared = validate(table, adapter, batch_size)
-    return execute(table, adapter, batch_size, prepared, verify(adapter.name, model_dir))
+    tasks = MODELS[adapter.name]["tasks"]
+    # A fitted spline uses the model's MS2 adapter at each energy.
+    task = task or tasks[0]
+    if task == "splines" and task not in tasks:
+        task = "ms2"
+    count = thread_counts({task: adapter.name}, None)[task]
+    return execute(
+        table, adapter, batch_size, prepared, verify(adapter.name, model_dir), threads=count
+    )
 
 
 def validate(table: pa.Table, adapter: Any, batch_size: int) -> Prepared:
@@ -132,6 +148,7 @@ def predict_batches(
     prepared: Prepared,
     path: Path,
     order: np.ndarray | None,
+    threads: int,
 ) -> Iterator[pa.Table]:
     """Load a verified model once and yield complete precursor groups."""
     rows, peptides = prepared
@@ -141,7 +158,8 @@ def predict_batches(
         rows = [rows[i] for i in order]
         ids = ids.take(order)
 
-    with adapter.open(path) as infer:
+    with thread_scope(threads), adapter.open(path) as infer:
+        apply_torch_threads(threads)
         for i in range(0, len(rows), batch_size):
             batch = slice(i, i + batch_size)
             result = adapter.predict(infer, peptides[batch], rows[batch], ids.slice(i, batch_size))
@@ -156,15 +174,18 @@ def execute(
     verified: tuple[Path, dict[str, str]],
     sort_by_length: str = "auto",
     transform: Callable[[pa.Table], pa.Table] | None = None,
+    *,
+    threads: int,
 ) -> pa.Table:
     """Execute a validated task with its verified weights."""
     path, members = verified
     order = _length_order(adapter, prepared[1], sort_by_length)
-    batches = predict_batches(table, adapter, batch_size, prepared, path, order)
+    batches = predict_batches(table, adapter, batch_size, prepared, path, order, threads)
     results = [transform(batch) if transform else batch for batch in batches]
     info = {
         "model": adapter.name,
         "schema_version": "1",
+        "threads": str(threads),
         "model_version": MODELS[adapter.name]["version"],
         "source": MODELS[adapter.name]["source"],
         "validation": MODELS[adapter.name]["validation"],
