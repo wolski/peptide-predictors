@@ -20,7 +20,8 @@ def read(directory, task, keys, columns):
     info = json.loads((directory / "manifest.json").read_text())["outputs"][task]
     path = directory / info["file"]
     if sha(path) != info["sha256"]:
-        raise ValueError(f"output hash mismatch for {path}")
+        msg = f"output hash mismatch for {path}"
+        raise ValueError(msg)
     data = pq.read_table(path, columns=keys + columns).to_pandas()
     return data.set_index(keys, verify_integrity=True)
 
@@ -29,7 +30,8 @@ def compare(first, second):
     runs = [json.loads((root / "result.json").read_text()) for root in (first, second)]
     for field in ["revision", "fasta_sha256", "config", "shards", "precursor_rows"]:
         if runs[0][field] != runs[1][field]:
-            raise ValueError(f"different inputs or settings for {field}")
+            msg = f"different inputs or settings for {field}"
+            raise ValueError(msg)
     count = {task: Counter() for task in TASKS}
     stats = {col: Counter() for _, cols in TASKS.values() for col in cols}
     for shard in sorted(runs[0]["shards"]):
@@ -37,7 +39,8 @@ def compare(first, second):
             a, b = [read(root / shard / "results", task, keys, cols) for root in (first, second)]
             common = a.index.intersection(b.index, sort=False)
             if common.empty:
-                raise ValueError(f"no matching IDs in {task} for {shard}")
+                msg = f"no matching IDs in {task} for {shard}"
+                raise ValueError(msg)
             count[task].update(
                 matched=len(common),
                 first_only=len(a) - len(common),
@@ -48,7 +51,8 @@ def compare(first, second):
                 u, v = x[col].to_numpy(dtype=float), y[col].to_numpy(dtype=float)
                 delta = np.abs(u - v)
                 if not np.isfinite(delta).all():
-                    raise ValueError(f"nonfinite differences in {col} for {shard}")
+                    msg = f"nonfinite differences in {col} for {shard}"
+                    raise ValueError(msg)
                 metrics = stats[col]
                 metrics["rows"] += len(delta)
                 metrics["max_abs"] = max(metrics["max_abs"], float(delta.max()))

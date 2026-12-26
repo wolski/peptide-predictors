@@ -1,0 +1,3 @@
+from typing import Any
+
+def pDeepModel(*, device: str) -> Any: ...

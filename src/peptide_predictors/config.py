@@ -34,9 +34,11 @@ class Settings(BaseModel):
                 upper = field.replace("min_", "max_", 1)
                 limit = getattr(self, upper, None)
                 if limit is not None and value > limit:
-                    raise ValueError(f"{field} cannot exceed {upper}")
-            if isinstance(value, list) and _duplicates(cast(list[Any], value)):
-                raise ValueError(f"duplicate entries in {field}")
+                    msg = f"{field} cannot exceed {upper}"
+                    raise ValueError(msg)
+            if isinstance(value, list) and _duplicates(cast("list[Any]", value)):
+                msg = f"duplicate entries in {field}"
+                raise ValueError(msg)
         return self
 
 
@@ -84,7 +86,8 @@ class Instrument(Settings):
     def known_instrument(cls, name: str) -> str:
         """Validate against the names used by the local adapters."""
         if name not in INSTRUMENTS:
-            raise ValueError(f"unknown instrument {name}")
+            msg = f"unknown instrument {name}"
+            raise ValueError(msg)
         return name
 
 
@@ -108,16 +111,21 @@ class CollisionEnergy(Settings):
 
     @property
     def energies(self) -> tuple[float, ...]:
+        """Use the configured sampling grid or the default set of energies."""
         return tuple(self.grid or DEFAULT_GRID)
 
     @model_validator(mode="after")
     def consistent(self) -> Self:
+        """Check that grid and energy options agree with the selected mode."""
         if self.mode != "spline" and (self.grid is not None or self.reference_nce is not None):
-            raise ValueError("grid and reference_nce require spline mode")
+            msg = "grid and reference_nce require spline mode"
+            raise ValueError(msg)
         if self.nce is not None and self.mode != "fixed":
-            raise ValueError("collision_energy.nce requires fixed mode")
+            msg = "collision_energy.nce requires fixed mode"
+            raise ValueError(msg)
         if self.grid and self.grid != sorted(self.grid):
-            raise ValueError("energy grid must be strictly increasing")
+            msg = "energy grid must be strictly increasing"
+            raise ValueError(msg)
         return self
 
 
@@ -170,7 +178,9 @@ class Fragments(Window):
     neutral_losses: list[Literal["H2O", "NH3"]] | None = Field(
         default=None,
         json_schema_extra={"uniqueItems": True},
-        description="Allowed losses in addition to intact ions. An empty list keeps intact ions only.",
+        description=(
+            "Allowed losses in addition to intact ions. An empty list keeps intact ions only."
+        ),
     )
     min_relative_intensity: float | None = Field(
         default=None, ge=0, le=1, description="Fraction of the strongest eligible peak."
@@ -192,7 +202,10 @@ class Runtime(Settings):
     batch_size: PositiveInt = 128
     threads: PositiveInt | None = Field(
         default=None,
-        description="Leave blank for measured per-model defaults. All requests use at most half the available cores, with a minimum of one.",
+        description=(
+            "Leave blank for measured per-model defaults. "
+            "All requests use at most half the available cores, with a minimum of one."
+        ),
     )
     sort_by_length: Literal["auto", "always", "never"] = "auto"
 
@@ -201,7 +214,8 @@ class Runtime(Settings):
     def require_offline(cls, value: object) -> object:
         """Require a JSON boolean, including for literal fields."""
         if value is not True:
-            raise ValueError("offline must be true")
+            msg = "offline must be true"
+            raise ValueError(msg)
         return value
 
 
@@ -212,21 +226,25 @@ class Output(Settings):
     format: Literal["parquet"] = "parquet"
 
 
+_LENGTHS = {
+    "deeplc": (2, 60),
+    "im2deep": (2, 60),
+    "alphapeptdeep": (2, 60),
+    "chronologer": (2, 50),
+    "prosit-2026-metamorpheus": (2, 50),
+    "unispec": (2, 40),
+    "altimeter": (2, 40),
+    "ms2pip-hcd2021": (4, 100),
+}
+
+
 def capabilities(name: str, task: str, instrument: str) -> dict[str, Any]:
     """Summarize constraints for validation and the editor without importing ML runtimes."""
     spec = MODELS.get(name)
     if not spec or task not in spec["tasks"]:
-        raise ValueError(f"unknown model {name!r} for {task}")
-    length = 30
-    if name in {"deeplc", "im2deep", "alphapeptdeep"}:
-        length = 60
-    elif name in {"chronologer", "prosit-2026-metamorpheus"}:
-        length = 50
-    elif name in {"unispec", "altimeter"}:
-        length = 40
-    elif name == "ms2pip-hcd2021":
-        length = 100
-    limits: dict[str, Any] = {"length": [4 if name == "ms2pip-hcd2021" else 2, length]}
+        msg = f"unknown model {name!r} for {task}"
+        raise ValueError(msg)
+    limits: dict[str, Any] = {"length": list(_LENGTHS.get(name, (2, 30)))}
     if task == "rt":
         return limits
     limits["charges"] = list(range(1, 7))
@@ -295,7 +313,8 @@ class PredictionConfig(Settings):
     def check_version(cls, value: object) -> object:
         """Disallow booleans and floating point version numbers."""
         if type(value) is not int:
-            raise ValueError("schema_version must be an integer")
+            msg = "schema_version must be an integer"
+            raise ValueError(msg)
         return value
 
     @model_validator(mode="after")
@@ -303,49 +322,67 @@ class PredictionConfig(Settings):
         """Reject incompatible requests before opening files."""
         tasks = self.predictors.enabled()
         if not tasks:
-            raise ValueError("enable at least one predictor")
+            msg = "enable at least one predictor"
+            raise ValueError(msg)
         if self.predictors.rt and self.predictors.rt.calibration and tasks["rt"] != "deeplc":
-            raise ValueError("calibration requires deeplc")
+            msg = "calibration requires deeplc"
+            raise ValueError(msg)
         if "ms2" not in tasks and self.fragments != Fragments():
-            raise ValueError("fragment settings require an ms2 model")
+            msg = "fragment settings require an ms2 model"
+            raise ValueError(msg)
         energy = self.collision_energy
         if "ms2" not in tasks and energy != CollisionEnergy():
-            raise ValueError("collision energy requires an ms2 model")
+            msg = "collision energy requires an ms2 model"
+            raise ValueError(msg)
         self.instrument.nce = energy.nce or energy.reference_nce or self.instrument.nce
         for task, model in tasks.items():
             limits = capabilities(model, task, self.instrument.name)
-            low, high = limits["length"]
-            for length in (self.peptides.min_length, self.peptides.max_length):
-                if length is not None and not low <= length <= high:
-                    raise ValueError(f"{model} requires lengths {low}-{high}")
-            if "instruments" in limits and self.instrument.name not in limits["instruments"]:
-                raise ValueError(f"unsupported instrument for {model}")
-            if "charges" in limits and set(self.precursors.charges or []) - set(limits["charges"]):
-                raise ValueError(f"unsupported precursor charge for {model}")
-            if task == "ms2":
-                self._check_ms2(model, limits)
+            self._check_model(task, model, limits)
         return self
+
+    def _check_model(self, task: str, model: str, limits: dict[str, Any]) -> None:
+        low, high = limits["length"]
+        for length in (self.peptides.min_length, self.peptides.max_length):
+            if length is not None and not low <= length <= high:
+                msg = f"{model} requires lengths {low}-{high}"
+                raise ValueError(msg)
+        if "instruments" in limits and self.instrument.name not in limits["instruments"]:
+            msg = f"unsupported instrument for {model}"
+            raise ValueError(msg)
+        if "charges" in limits and set(self.precursors.charges or []) - set(limits["charges"]):
+            msg = f"unsupported precursor charge for {model}"
+            raise ValueError(msg)
+        if task == "ms2":
+            self._check_ms2(model, limits)
 
     def _check_ms2(self, model: str, limits: dict[str, Any]) -> None:
         f = self.fragments
         if self.instrument.fragmentation not in limits["methods"]:
-            raise ValueError(f"unsupported fragmentation for {model}")
+            msg = f"unsupported fragmentation for {model}"
+            raise ValueError(msg)
         if (nce := limits["nce"]) and not nce[0] < self.instrument.nce < nce[1]:
-            raise ValueError(f"nce must be strictly between {nce[0]} and {nce[1]} for {model}")
+            msg = f"nce must be strictly between {nce[0]} and {nce[1]} for {model}"
+            raise ValueError(msg)
         if self.collision_energy.mode == "spline" and nce:
             grid = self.collision_energy.energies
             if not nce[0] < grid[0] < grid[-1] < nce[1]:
-                raise ValueError(f"energy grid outside the range for {model}")
+                msg = f"energy grid outside the range for {model}"
+                raise ValueError(msg)
             if not grid[0] <= self.instrument.nce <= grid[-1]:
-                raise ValueError("reference NCE must be inside the energy grid")
+                msg = "reference NCE must be inside the energy grid"
+                raise ValueError(msg)
         if set(f.ion_types or []) - set(limits["ions"]):
-            raise ValueError(f"unsupported ion_types for {model}")
+            msg = f"unsupported ion_types for {model}"
+            raise ValueError(msg)
         if set(f.neutral_losses or []) - set(limits["losses"]):
-            raise ValueError(f"unsupported neutral_losses for {model}")
+            msg = f"unsupported neutral_losses for {model}"
+            raise ValueError(msg)
         if max(f.charges or [1]) > limits["max_z"]:
-            raise ValueError(f"unsupported fragment charge for {model}")
+            msg = f"unsupported fragment charge for {model}"
+            raise ValueError(msg)
         if f.top_n and f.min_fragments and f.top_n < f.min_fragments:
-            raise ValueError("top_n cannot be smaller than min_fragments")
+            msg = "top_n cannot be smaller than min_fragments"
+            raise ValueError(msg)
 
 
 def preset(name: Preset) -> PredictionConfig:
@@ -373,7 +410,8 @@ def load_config(text: str) -> PredictionConfig:
     def unique(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
         obj = dict(pairs)
         if len(obj) != len(pairs):
-            raise ValueError("duplicate JSON key")
+            msg = "duplicate JSON key"
+            raise ValueError(msg)
         return obj
 
     return PredictionConfig.model_validate(json.loads(text, object_pairs_hook=unique))

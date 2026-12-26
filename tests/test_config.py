@@ -1,16 +1,20 @@
+from __future__ import annotations
+
 import json
+from typing import Any
 
 import pytest
 from pydantic import ValidationError
 
 from peptide_predictors import registry
-from peptide_predictors.config import PredictionConfig, load_config, preset
+from peptide_predictors.config import PredictionConfig, Preset, load_config, preset
 
 
-def test_partial_json_and_schema():
+def test_partial_json_and_schema() -> None:
     cfg = load_config('{"predictors":{"rt":{"model":"chronologer"}}}')
     assert cfg.predictors.enabled() == {"rt": "chronologer"}
-    assert not cfg.fragments.top_n and cfg.runtime.batch_size == 128
+    assert not cfg.fragments.top_n
+    assert cfg.runtime.batch_size == 128
     assert load_config(cfg.model_dump_json()) == cfg
     assert load_config("{}").predictors.enabled() == {
         "rt": "deeplc",
@@ -30,11 +34,12 @@ def test_partial_json_and_schema():
 @pytest.mark.parametrize(
     ("name", "instrument"), [("astral", "Astral"), ("orbitrap", "Lumos"), ("timstof", "timsTOF")]
 )
-def test_preset(name, instrument):
+def test_preset(name: Preset, instrument: str) -> None:
     cfg = preset(name)
     assert cfg.instrument.name == instrument
     assert cfg == load_config(cfg.model_dump_json())
-    assert cfg.fragments.top_n == 12 and cfg.peptides.min_length == 7
+    assert cfg.fragments.top_n == 12
+    assert cfg.peptides.min_length == 7
 
 
 @pytest.mark.parametrize(
@@ -74,11 +79,11 @@ def test_preset(name, instrument):
         {"fragments": {"ion_types": ["y", "y"]}},
     ],
 )
-def test_invalid(patch):
+def test_invalid(patch: Any) -> None:
     with pytest.raises(ValidationError):
         load_config(json.dumps(patch))
 
 
-def test_duplicate_keys():
+def test_duplicate_keys() -> None:
     with pytest.raises(ValueError, match="duplicate JSON key"):
         load_config('{"fragments":{"top_n":2,"top_n":5}}')

@@ -10,12 +10,19 @@ from typing import Any
 
 import numpy as np
 import polars as pl
-import pyarrow.ipc as ipc
+from pyarrow import ipc
 
 from .config import PredictionConfig
 from .library_fields import origins
 from .paired import PairedWriter
 from .torch_models import cubic_basis
+
+_MAX_RANK = 31
+_MAX_FRAGMENT_CHARGE = 3
+_MAX_PRECURSOR_CHARGE = 7
+_MAX_POSITION = 63
+_MIN_NCE = 21
+_MAX_NCE = 40
 
 
 def _arrow(file: Path, table: pl.DataFrame) -> None:
@@ -36,44 +43,60 @@ def _julia(action: str, stage: Path) -> None:
         action,
         str(stage.resolve()),
     ]
-    result = subprocess.run(cmd, stdout=sys.stderr, env={**os.environ, "JULIA_PKG_OFFLINE": "true"})
+    result = subprocess.run(  # noqa: S603 - fixed executable and argument vector, no shell
+        cmd, check=False, stdout=sys.stderr, env={**os.environ, "JULIA_PKG_OFFLINE": "true"}
+    )
     if result.returncode:
-        raise ValueError(f"Pioneer {action} failed (Julia exit {result.returncode})")
+        msg = f"Pioneer {action} failed (Julia exit {result.returncode})"
+        raise ValueError(msg)
 
 
 class Pioneer(PairedWriter):
+    """Delegate decoy shuffling and native index construction to Pioneer.jl."""
+
     retain_splines = True
 
     def configure(self, cfg: PredictionConfig) -> None:
+        """Check fragment settings and apply the native writer defaults."""
         super().configure(cfg)
         grid = cfg.collision_energy.energies
         if (
             cfg.collision_energy.mode == "spline"
             and cfg.predictors.ms2
             and cfg.predictors.ms2.model not in {"altimeter", "ms2pip-hcd2021"}
-            and (grid[0] > 21 or grid[-1] < 40)
+            and (grid[0] > _MIN_NCE or grid[-1] < _MAX_NCE)
         ):
-            raise ValueError("Pioneer fitted splines must cover NCE 21 to 40")
-        if (cfg.fragments.top_n or 0) > 31 or max(cfg.fragments.charges or [1]) > 3:
-            raise ValueError("Pioneer requires top_n <= 31 and fragment charges <= 3")
-        cfg.fragments.top_n = cfg.fragments.top_n or 31
+            msg = "Pioneer fitted splines must cover NCE 21 to 40"
+            raise ValueError(msg)
+        if (cfg.fragments.top_n or 0) > _MAX_RANK or max(
+            cfg.fragments.charges or [1]
+        ) > _MAX_FRAGMENT_CHARGE:
+            msg = "Pioneer requires top_n <= 31 and fragment charges <= 3"
+            raise ValueError(msg)
+        cfg.fragments.top_n = cfg.fragments.top_n or _MAX_RANK
 
     def validate(self, path: Path) -> None:
+        """Check the output path and prerequisites before prediction."""
         if path.suffix != ".poin":
-            raise ValueError("Pioneer requires a new .poin directory")
+            msg = "Pioneer requires a new .poin directory"
+            raise ValueError(msg)
         project = os.environ.get("PIONEER_PROJECT")
         if (
             not project
             or not (Path(project).expanduser() / "src" / "Pioneer.jl").is_file()
             or not shutil.which("julia")
         ):
-            raise ValueError(
-                "install Julia and set PIONEER_PROJECT to the prepared Pioneer.jl fork, or use the CPU image"
+            msg = (
+                "install Julia and set PIONEER_PROJECT to the prepared "
+                "Pioneer.jl fork, or use the CPU image"
             )
+            raise ValueError(msg)
 
     def permutations(self, sequences: list[str], stage: Path) -> dict[str, list[int]]:
-        if max(map(len, sequences)) > 63:
-            raise ValueError("Pioneer supports fragment positions up to 63")
+        """Return zero-based residue permutations for eligible decoys."""
+        if max(map(len, sequences)) > _MAX_POSITION:
+            msg = "Pioneer supports fragment positions up to 63"
+            raise ValueError(msg)
         _arrow(stage / "sequences.arrow", pl.DataFrame({"sequence": sequences}))
         _julia("shuffle", stage)
         orders = pl.read_ipc(stage / "orders.arrow")
@@ -87,17 +110,21 @@ class Pioneer(PairedWriter):
         target: Path,
         provenance: dict[str, Any],
     ) -> None:
+        """Serialize the selected paired precursors and their sorted fragments."""
         if (
-            (ions["charge"] > 7).any()
-            or peaks.select(pl.col("Fragment.Charge").max()).collect().item() > 3
-            or (ions["n_fragments"] > 31).any()
+            (ions["charge"] > _MAX_PRECURSOR_CHARGE).any()
+            or peaks.select(pl.col("Fragment.Charge").max()).collect().item() > _MAX_FRAGMENT_CHARGE
+            or (ions["n_fragments"] > _MAX_RANK).any()
         ):
-            raise ValueError(
-                "Pioneer compact encoding needs precursor charge <= 7, fragment charge <= 3 and top_n <= 31"
+            msg = (
+                "Pioneer compact encoding needs precursor charge <= 7, "
+                "fragment charge <= 3 and top_n <= 31"
             )
+            raise ValueError(msg)
         request = provenance["digest"]["request"]
         if request["digestion"]["specificity"] != "full":
-            raise ValueError("Pioneer export requires fully specific digestion")
+            msg = "Pioneer export requires fully specific digestion"
+            raise ValueError(msg)
         stage = target.parent
         source = origins(dataset).collect()
         proteins = source.select(
@@ -165,8 +192,8 @@ class Pioneer(PairedWriter):
         )
         _arrow(stage / "ions.arrow", prec)
         fields = []
+        shared = provenance["collision_energy"].get("knots")
         if "coefficients" in peaks.collect_schema():
-            shared = provenance["collision_energy"]["knots"]
             fields = ["coefficients", pl.lit(shared, dtype=pl.Array(pl.Float32, 8)).alias("knots")]
         fragment_rows = peaks.select(
             (pl.col("candidate_id") + 1).cast(pl.UInt32).alias("pid"),
@@ -201,6 +228,7 @@ class Pioneer(PairedWriter):
             expected = cubic_basis(knots, energies) @ np.array(first["coefficients"][0].as_py())
             actual = provenance["pioneer"].pop("sample_intensities")
             if not np.allclose(actual, expected, rtol=1e-5, atol=1e-6):
-                raise ValueError("Pioneer spline intensity mismatch after reload")
+                msg = "Pioneer spline intensity mismatch after reload"
+                raise ValueError(msg)
             provenance["pioneer"]["checked_nce"] = energies.tolist()
             provenance["normalization"] = "native model scale, cubic spline coefficients"

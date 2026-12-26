@@ -1,23 +1,33 @@
+# Arrow and NumPy expose partial signatures for table and array operations.
+# pyright: reportUnknownMemberType=false
 """CPU adapters for DeepLC and IM2Deep. Only public UniMod tokens with known compositions."""
+
+from __future__ import annotations
 
 import math
 from contextlib import contextmanager
-from typing import ClassVar
+from functools import partial
+from typing import TYPE_CHECKING, Any, ClassVar
 
 import numpy as np
 import pyarrow as pa
 
 from .core import STANDARD_MODS, Peptide, check_charge
 
+if TYPE_CHECKING:
+    from collections.abc import Callable, Generator
+    from pathlib import Path
+
 MODS = STANDARD_MODS | {("S", 21), ("T", 21), ("Y", 21), ("K", 1), ("N", 7), ("Q", 7), ("K", 121)}
+_MIN_REFERENCES = 2
 CPU = {"device": "cpu"}
 
 
-def _validate(p):
+def _validate(p: Peptide) -> None:
     p.validate(max_length=60, mods=MODS, nterm={1}, require_cam=False)
 
 
-def _psms(rows, *, reference=False):
+def _psms(rows: list[dict[str, Any]], *, reference: bool = False) -> Any:
     from psm_utils import PSM, PSMList
 
     return PSMList(
@@ -32,30 +42,40 @@ def _psms(rows, *, reference=False):
     )
 
 
-def _reference(table):
+def _reference(table: object) -> list[dict[str, Any]]:
     if not isinstance(table, pa.Table) or any(
         table.column_names.count(c) != 1 for c in ("peptidoform", "rt_minutes")
     ):
-        raise ValueError("calibration requires peptidoform and rt_minutes")
+        msg = "calibration requires peptidoform and rt_minutes"
+        raise ValueError(msg)
     rows = table.select(["peptidoform", "rt_minutes"]).to_pylist()
     for idx, row in enumerate(rows, 1):
         try:
             _validate(Peptide.parse(row["peptidoform"]))
             value = row["rt_minutes"]
             if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
-                raise ValueError("expected finite nonnegative rt_minutes")
+                msg = "expected finite nonnegative rt_minutes"
+                raise ValueError(msg)
         except ValueError as e:
-            raise ValueError(f"calibration row {idx}: {e}") from e
-    if len({r["rt_minutes"] for r in rows}) < 2 or len({r["peptidoform"] for r in rows}) < 2:
-        raise ValueError("calibration needs distinct peptides and retention times")
+            msg = f"calibration row {idx}: {e}"
+            raise ValueError(msg) from e
+    if (
+        len({r["rt_minutes"] for r in rows}) < _MIN_REFERENCES
+        or len({r["peptidoform"] for r in rows}) < _MIN_REFERENCES
+    ):
+        msg = "calibration needs distinct peptides and retention times"
+        raise ValueError(msg)
     return rows
 
 
 class DeepLC:
+    """Predict retention on the native scale or a supplied reference scale."""
+
     name = "deeplc"
     fields = ()
 
-    def __init__(self, calibration=None):
+    def __init__(self, calibration: pa.Table | None = None) -> None:
+        """Validate an optional retention reference and record the output scale."""
         self.reference = None if calibration is None else _reference(calibration)
         self.metadata = {"scale": "DeepLC uncalibrated", "setup": "PXD005573_mcp"}
         if self.reference:
@@ -65,39 +85,57 @@ class DeepLC:
                 "reference_rows": str(len(self.reference)),
             }
 
-    def validate(self, p, row):
+    def validate(self, p: Peptide, row: dict[str, Any]) -> None:  # noqa: ARG002 - shared adapter signature
+        """Reject unsupported modifications, peptide lengths or acquisition settings."""
         _validate(p)
 
     @contextmanager
-    def open(self, path):
+    def open(self, path: Path) -> Generator[Callable[..., Any]]:
+        """Load the verified checkpoint for the lifetime of the prediction batches."""
         import deeplc
-        from deeplc import _model_ops
+        from deeplc import _model_ops  # pyright: ignore[reportPrivateUsage]
 
         model = _model_ops.load_model(path, device="cpu")
         if self.reference:
             refs = _psms(self.reference, reference=True)
             fitted = deeplc.calibrate(refs, model=model, predict_kwargs=CPU)
-            yield lambda seq: deeplc.predict_and_calibrate(
-                seq, psm_list_reference=refs, model=model, calibration=fitted, predict_kwargs=CPU
+            yield partial(
+                deeplc.predict_and_calibrate,
+                psm_list_reference=refs,
+                model=model,
+                calibration=fitted,
+                predict_kwargs=CPU,
             )
         else:
-            yield lambda seq: deeplc.predict(seq, model=model, predict_kwargs=CPU)
+            yield partial(deeplc.predict, model=model, predict_kwargs=CPU)
 
-    def predict(self, infer, peptides, rows, ids):
+    def predict(
+        self,
+        infer: Callable[..., Any],
+        peptides: list[Peptide],  # noqa: ARG002 - shared adapter signature
+        rows: list[dict[str, Any]],
+        ids: pa.Array[Any] | pa.ChunkedArray[Any],
+    ) -> pa.Table:
+        """Return the batch predictions in input order as an Arrow table."""
         result = np.asarray(infer([r["peptidoform"] for r in rows])).reshape(-1)
         if len(result) != len(rows) or not np.isfinite(result).all():
-            raise ValueError("invalid DeepLC prediction")
-        return pa.table({"id": ids, "rt": result})
+            msg = "invalid DeepLC prediction"
+            raise ValueError(msg)
+        return pa.Table.from_pydict({"id": ids, "rt": result})
 
 
-def validate_mobility(row):
+def validate_mobility(row: dict[str, Any]) -> None:
+    """Reject charges or precursor masses that cannot define mobility."""
     check_charge(row["charge"], 6)
     mz = row["precursor_mz"]
     if type(mz) not in (int, float) or not math.isfinite(mz) or mz <= 0:
-        raise ValueError("expected positive finite precursor_mz")
+        msg = "expected positive finite precursor_mz"
+        raise ValueError(msg)
 
 
 class IM2Deep:
+    """Predict collision cross section and inverse reduced mobility on CPU."""
+
     name = "im2deep"
     fields = ("charge", "precursor_mz")
     metadata: ClassVar[dict[str, str]] = {
@@ -108,26 +146,37 @@ class IM2Deep:
         "conformer": "single",
     }
 
-    def validate(self, p, row):
+    def validate(self, p: Peptide, row: dict[str, Any]) -> None:
+        """Reject unsupported modifications, peptide lengths or acquisition settings."""
         _validate(p)
         validate_mobility(row)
 
     @staticmethod
     @contextmanager
-    def open(path):
+    def open(path: Path) -> Generator[Callable[..., Any]]:
+        """Load the verified checkpoint for the lifetime of the prediction batches."""
         import im2deep
 
-        yield lambda psms: im2deep.predict(psms, model=path, predict_kwargs=CPU)
+        yield partial(im2deep.predict, model=path, predict_kwargs=CPU)
 
-    def predict(self, infer, peptides, rows, ids):
+    def predict(
+        self,
+        infer: Callable[..., Any],
+        peptides: list[Peptide],  # noqa: ARG002 - shared adapter signature
+        rows: list[dict[str, Any]],
+        ids: pa.Array[Any] | pa.ChunkedArray[Any],
+    ) -> pa.Table:
+        """Return the batch predictions in input order as an Arrow table."""
         import im2deep
 
         ccs = np.asarray(infer(_psms(rows)), dtype=np.float64).reshape(-1)
         if len(ccs) != len(rows) or not np.all(np.isfinite(ccs) & (ccs > 0)):
-            raise ValueError("invalid IM2Deep CCS prediction")
+            msg = "invalid IM2Deep CCS prediction"
+            raise ValueError(msg)
         mz = np.array([r["precursor_mz"] for r in rows], dtype=np.float64)
         charge = np.array([r["charge"] for r in rows], dtype=np.int64)
         im = np.asarray(im2deep.ccs2im(ccs, mz, charge), dtype=np.float64).reshape(-1)
         if not np.all(np.isfinite(im) & (im > 0)):
-            raise ValueError("invalid IM2Deep inverse mobility")
-        return pa.table({"id": ids, "ccs": ccs.astype(np.float32), "predicted_im": im})
+            msg = "invalid IM2Deep inverse mobility"
+            raise ValueError(msg)
+        return pa.Table.from_pydict({"id": ids, "ccs": ccs.astype(np.float32), "predicted_im": im})

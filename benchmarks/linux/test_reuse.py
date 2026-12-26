@@ -23,7 +23,8 @@ def run(*args):
 def fasta(tmp_path):
     path = tmp_path / "proteins.fasta"
     path.write_text(
-        ">sp|P1|ONE_HUMAN test GN=ONE\nAAAACLDKWGDIEFPPPFGR\n>sp|P2|TWO_YEAST test GN=TWO\nAAAACLDK\n"
+        ">sp|P1|ONE_HUMAN test GN=ONE\nAAAACLDKWGDIEFPPPFGR\n"
+        ">sp|P2|TWO_YEAST test GN=TWO\nAAAACLDK\n"
     )
     return path
 
@@ -60,10 +61,12 @@ def test_reuse(tmp_path, model, kind, calls, fasta, monkeypatch):
     assert meta["threads"].keys() == meta["models"].keys()
     assert meta["collision_energy"]["kind"] == kind
     assert meta["ms2_evaluations_per_precursor"] == calls
-    assert meta["targets"] == 3 and meta["decoys"] == 6
+    assert meta["targets"] == 3
+    assert meta["decoys"] == 6
     assert meta["unique_spectra"] <= 9
     peaks = pl.read_parquet(lib / "fragments.parquet")
-    assert "knots" not in peaks and ("coefficients" in peaks) == (kind != "fixed")
+    assert "knots" not in peaks
+    assert ("coefficients" in peaks) == (kind != "fixed")
     if kind != "fixed":
         assert len(meta["collision_energy"]["knots"]) == 8
         assert peaks.schema["coefficients"] == pl.Array(pl.Float32, 4)
@@ -107,7 +110,8 @@ def test_fast(tmp_path, fasta, fmt):
     )
     assert report["collision_energy"] == {"kind": "fixed", "nce": 30.0, "ranking": "reference"}
     assert report["ms2_evaluations_per_precursor"] == 1
-    assert "library" not in report and set(tmp_path.iterdir()) == {fasta, output}
+    assert "library" not in report
+    assert set(tmp_path.iterdir()) == {fasta, output}
     assert report["targets"] == 3
 
 
@@ -162,6 +166,11 @@ def test_save_fixed(tmp_path, fasta):
         (["--format", "mumdia", "--out-lib", tmp_path / "paired"], "missing mumdia decoys"),
     ]:
         p = subprocess.run(
-            ["peptide-predictors", "export", "--lib", lib, *args], capture_output=True, text=True
+            ["peptide-predictors", "export", "--lib", lib, *args],
+            check=False,
+            capture_output=True,
+            text=True,
         )
-        assert p.returncode == 2 and why in p.stderr and not args[-1].exists()
+        assert p.returncode == 2
+        assert why in p.stderr
+        assert not args[-1].exists()

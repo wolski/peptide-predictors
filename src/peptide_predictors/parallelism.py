@@ -6,12 +6,15 @@ import os
 import platform
 import subprocess
 import sys
-from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from threading import RLock
+from typing import TYPE_CHECKING
 
 from .registry import MODELS
+
+if TYPE_CHECKING:
+    from collections.abc import Generator
 
 _RUNTIME_LOCK = RLock()
 _POOLS = (
@@ -23,11 +26,7 @@ _POOLS = (
 )
 
 
-def _quota(root: Path, group: Path) -> int | None:
-    """Read visible cgroup v2 and v1 CPU bandwidth limits, including parents."""
-    limits = []
-    if not root.is_dir():
-        return None
+def _cgroup_folders(root: Path, group: Path) -> set[Path]:
     v1_roots = (root / "cpu", root / "cpu,cpuacct", root / "cpuacct,cpu")
     folders = {root, *v1_roots}
     if group.is_file():
@@ -41,7 +40,15 @@ def _quota(root: Path, group: Path) -> int | None:
             for base in v1_roots if controllers else (root,):
                 folders.add(base / relative)
                 folders.update(base / parent for parent in relative.parents)
-    for folder in folders:
+    return folders
+
+
+def _quota(root: Path, group: Path) -> int | None:
+    """Read visible cgroup v2 and v1 CPU bandwidth limits, including parents."""
+    limits: list[int] = []
+    if not root.is_dir():
+        return None
+    for folder in _cgroup_folders(root, group):
         v2 = folder / "cpu.max"
         v1 = folder / "cpu.cfs_quota_us"
         if v2.is_file():
@@ -58,7 +65,7 @@ def _quota(root: Path, group: Path) -> int | None:
 
 def _physical_cores(topology: Path, cpus: set[int]) -> int:
     """Count SMT siblings only once, even when affinity exposes a partial set."""
-    siblings = set()
+    siblings: set[str] = set()
     for cpu in cpus:
         path = topology / f"cpu{cpu}/topology/thread_siblings_list"
         siblings.add(path.read_text().strip() if path.is_file() else str(cpu))
@@ -79,6 +86,7 @@ def _cores() -> int:
 
 
 def profile() -> str:
+    """Identify the host architecture used by the thread recommendations."""
     arch = platform.machine().lower()
     arch = {"aarch64": "arm64", "amd64": "x86_64"}.get(arch, arch)
     return f"{sys.platform}-{arch}"
@@ -88,7 +96,7 @@ def thread_counts(tasks: dict[str, str], requested: int | None) -> dict[str, int
     """Explicit settings also respect the half-core ceiling and backend limits."""
     budget = max(1, _cores() // 2)
     host = profile()
-    result = {}
+    result: dict[str, int] = {}
     for task, name in tasks.items():
         spec = MODELS[name]
         recommended = spec["recommended_threads"][task].get(host, 1)
@@ -104,9 +112,9 @@ def apply_torch_threads(count: int) -> None:
 
 
 @contextmanager
-def thread_scope(count: int) -> Iterator[None]:
+def thread_scope(count: int) -> Generator[None]:
     """Serialise process-wide changes. Restore already loaded PyTorch and environment."""
-    settings = dict.fromkeys(_POOLS, str(count))
+    settings: dict[str, str] = dict.fromkeys(_POOLS, str(count))
     settings.update(
         TF_NUM_INTEROP_THREADS="1",
         OMP_WAIT_POLICY="PASSIVE",

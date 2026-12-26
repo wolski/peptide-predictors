@@ -31,10 +31,12 @@ def _adapter(task: str, name: str, calibration: pa.Table | None = None) -> Any:
     if task == "splines" and spec and task not in spec["tasks"] and "ms2" in spec["tasks"]:
         return EnergyPredictor(_adapter("ms2", name), CollisionEnergy(mode="spline"), raw=True)
     if not spec or task not in spec["tasks"]:
-        raise ValueError(f"unknown model {name!r} for {task}")
+        msg = f"unknown model {name!r} for {task}"
+        raise ValueError(msg)
     if calibration is not None:
         if name != DeepLC.name:
-            raise ValueError("reference calibration is available only for deeplc")
+            msg = "reference calibration is available only for deeplc"
+            raise ValueError(msg)
         return DeepLC(calibration=calibration)
     if spec.get("adapter") == "prosit-ptm":
         return PrositPTM(name)

@@ -99,16 +99,21 @@ def _cardinality(peaks: pl.LazyFrame) -> pl.LazyFrame:
 
 
 class MuMDIA(PairedWriter):
-    def validate(self, path: Path) -> None:
-        if path.suffix in {".parquet", ".speclib", ".poin"}:
-            raise ValueError("MuMDIA requires a new output directory")
+    """Write adjacent target and decoy records with shared search windows."""
 
-    def permutations(self, sequences: list[str], stage: Path) -> dict[str, list[int]]:
+    def validate(self, path: Path) -> None:
+        """Check the output path and prerequisites before prediction."""
+        if path.suffix in {".parquet", ".speclib", ".poin"}:
+            msg = "MuMDIA requires a new output directory"
+            raise ValueError(msg)
+
+    def permutations(self, sequences: list[str], stage: Path) -> dict[str, list[int]]:  # noqa: ARG002 - shared adapter signature
+        """Return zero-based residue permutations for eligible decoys."""
         return reverse_decoys(sequences)
 
     def export(
         self,
-        dataset: Path,
+        dataset: Path,  # noqa: ARG002 - shared adapter signature
         ions: pl.DataFrame,
         peaks: pl.LazyFrame,
         target: Path,
@@ -116,6 +121,7 @@ class MuMDIA(PairedWriter):
     ) -> None:
         # Even IDs are targets. Each following decoy shares the original peptide
         # and peptidoform IDs, precursor m/z, retention and mobility windows.
+        """Serialize the selected paired precursors and their sorted fragments."""
         targets = ions.filter(~pl.col("decoy")).select("pair", "sequence")
         bases = (
             targets.select("sequence").unique(maintain_order=True).with_row_index("base_peptide_id")

@@ -1,7 +1,13 @@
+# Arrow and NumPy expose partial signatures for table and array operations.
+# pyright: reportUnknownMemberType=false
+from __future__ import annotations
+
 import hashlib
 import json
 import os
 from contextlib import nullcontext
+from typing import TYPE_CHECKING, Any
+from unittest.mock import Mock
 
 import pyarrow as pa
 import pyarrow.parquet as pq
@@ -12,8 +18,14 @@ from peptide_predictors.cli import main
 from peptide_predictors.config import Fragments, PredictionConfig
 from peptide_predictors.workflow import predict, select_fragments, select_precursors
 
+if TYPE_CHECKING:
+    from collections.abc import Callable
+    from pathlib import Path
 
-def test_selection():
+    from peptide_predictors.core import Peptide
+
+
+def test_selection() -> None:
     cfg = PredictionConfig.model_validate(
         {
             "peptides": {"min_length": 4, "min_mass_da": 790, "max_mass_da": 810},
@@ -51,13 +63,13 @@ def test_selection():
         ({"precursor_mz": [float("nan")]}, "positive"),
     ],
 )
-def test_bad_rows(change, message):
+def test_bad_rows(change: Any, message: str) -> None:
     row = {"id": [1], "peptidoform": ["PEPTIDE"], "charge": [2]}
     with pytest.raises(ValueError, match=message):
         select_precursors(pa.table(row | change), PredictionConfig())
 
 
-def test_peak_selection():
+def test_peak_selection() -> None:
     table = pa.table(
         {
             "id": ["b"] * 7 + ["a"] * 2 + ["z"],
@@ -103,15 +115,17 @@ def test_peak_selection():
 
 
 @pytest.fixture
-def fixed_results(monkeypatch):
+def fixed_results(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
     """Recorded stand-ins exercise sorting, batching and file I/O without inference."""
     monkeypatch.setattr(parallelism, "_cores", lambda: 4)
-    seen = []
+    seen: list[tuple[str, list[Any]]] = []
 
-    def fixture(task, name, reference=None):
+    def fixture(task: str, name: str, reference: Any = None) -> Any:
         adapter = real(task, name, reference)
 
-        def batch(infer, peptides, rows, ids):
+        def batch(
+            infer: Callable[..., Any], peptides: list[Peptide], rows: list[dict[str, Any]], ids: Any
+        ) -> pa.Table:
             assert os.environ["OMP_NUM_THREADS"] == "2"
             seen.append((task, ids.to_pylist()))
             if task == "ms2":
@@ -129,20 +143,28 @@ def fixed_results(monkeypatch):
                 )
             return pa.table({"id": ids, task: [0.5] * len(ids)})
 
-        monkeypatch.setattr(adapter, "open", lambda _: nullcontext())
+        monkeypatch.setattr(adapter, "open", Mock(return_value=nullcontext()))
         monkeypatch.setattr(adapter, "predict", batch)
         return adapter
 
     real = workflow._adapter
     monkeypatch.setattr(workflow, "_adapter", fixture)
-    monkeypatch.setattr(
-        workflow, "verify", lambda name, directory: (directory, {"fixture": "00" * 32})
-    )
+
+    def verify_fixture(name: str, directory: Path) -> tuple[Path, dict[str, str]]:
+        return directory, {"fixture": "00" * 32}
+
+    monkeypatch.setattr(workflow, "verify", verify_fixture)
     return seen
 
 
 @pytest.mark.parametrize("model", ["alphapeptdeep", "unispec", "altimeter"])
-def test_configured_run(tmp_path, monkeypatch, capsys, fixed_results, model):
+def test_configured_run(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    fixed_results: Any,
+    model: str,
+) -> None:
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("OMP_NUM_THREADS", "4")
     source = tmp_path / "in.parquet"
@@ -178,7 +200,8 @@ def test_configured_run(tmp_path, monkeypatch, capsys, fixed_results, model):
     assert main([*args, "--dry-run"]) == 0
     assert json.loads(capsys.readouterr().out)["dry_run"]
     dest = tmp_path / "results"
-    assert fixed_results == [] and not dest.exists()
+    assert fixed_results == []
+    assert not dest.exists()
     assert main(args) == 0
     report = json.loads(capsys.readouterr().out)
     assert os.environ["OMP_NUM_THREADS"] == "4"
@@ -199,7 +222,9 @@ def test_configured_run(tmp_path, monkeypatch, capsys, fixed_results, model):
         predict(source, cfg)
 
 
-def test_no_output_on_error(tmp_path, monkeypatch, fixed_results):
+def test_no_output_on_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fixed_results: Any
+) -> None:
     monkeypatch.chdir(tmp_path)
     source = tmp_path / "input.parquet"
     pq.write_table(pa.table({"id": [1], "peptidoform": ["PEPTIDE"], "charge": [2]}), source)
@@ -214,7 +239,9 @@ def test_no_output_on_error(tmp_path, monkeypatch, fixed_results):
     assert not fixed_results
 
 
-def test_rt_only_calibration(tmp_path, monkeypatch, fixed_results):
+def test_rt_only_calibration(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fixed_results: Any
+) -> None:
     monkeypatch.chdir(tmp_path)
     source = tmp_path / "input.parquet"
     pq.write_table(
@@ -232,7 +259,7 @@ def test_rt_only_calibration(tmp_path, monkeypatch, fixed_results):
     assert fixed_results == [("rt", [3, 4])]
 
 
-def test_input_schema_and_empty_selection():
+def test_input_schema_and_empty_selection() -> None:
     cfg = PredictionConfig()
     base = pa.table({"id": [1], "peptidoform": ["PEPTIDE"], "charge": [2]})
     with pytest.raises(ValueError, match="duplicate id"):
@@ -250,7 +277,7 @@ def test_input_schema_and_empty_selection():
         select_precursors(base, cfg)
 
 
-def test_precursor_fragment_charge():
+def test_precursor_fragment_charge() -> None:
     table = pa.table(
         {
             "id": ["one", "two", "two"],

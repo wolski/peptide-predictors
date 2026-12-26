@@ -3,16 +3,19 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Iterable
-from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import polars as pl
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from .config import PredictionConfig
 from .library_fields import proteins
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable
+    from pathlib import Path
+
+    from .config import PredictionConfig
 
 _S, _I, _F = pa.string(), pa.int64(), pa.float32()
 _FIELDS = {
@@ -77,7 +80,7 @@ def _ions(dataset: Path, projected: pl.DataFrame) -> pl.DataFrame:
 def _rows(peaks: pl.DataFrame, ions: pl.DataFrame) -> pl.DataFrame:
     keys = peaks["id"].unique()
     subset = ions[ions["id"].search_sorted(keys)]
-    data = (
+    return (
         peaks.join(subset, on="id", how="left", validate="m:1", maintain_order="left")
         .with_columns(
             pl.lit(0).alias("Decoy"),
@@ -93,7 +96,6 @@ def _rows(peaks: pl.DataFrame, ions: pl.DataFrame) -> pl.DataFrame:
         )
         .select(SCHEMA.names)
     )
-    return data
 
 
 def write_library(
@@ -112,11 +114,11 @@ def write_library(
             batch = _rows(peaks, ions)
             count += peaks["id"].n_unique()
             if batch["Fragment.Type"].null_count():
-                raise ValueError(
-                    "DIA-NN export requires b/y ions with supported charges and losses"
-                )
+                msg = "DIA-NN export requires b/y ions with supported charges and losses"
+                raise ValueError(msg)
             if any(batch.null_count().row(0)):
-                raise ValueError("missing precursor, protein or prediction in library join")
+                msg = "missing precursor, protein or prediction in library join"
+                raise ValueError(msg)
             if not batch.select(
                 pl.all_horizontal(
                     pl.col("Relative.Intensity").is_finite(),
@@ -129,25 +131,33 @@ def write_library(
                     pl.col("Fragment.Series.Number") < pl.col("Stripped.Sequence").str.len_chars(),
                 ).all()
             ).item():
-                raise ValueError("invalid signal, RT, mobility or fragment in library")
+                msg = "invalid signal, RT, mobility or fragment in library"
+                raise ValueError(msg)
             writer.write_table(batch.to_arrow().cast(schema))
             rows += batch.height
         provenance.update(precursors=count, targets=count, decoys=0, fragments=rows)
         writer.add_key_value_metadata({"peptide-predictors": json.dumps(provenance)})
     if not rows:
-        raise ValueError("empty spectral library")
+        msg = "empty spectral library"
+        raise ValueError(msg)
 
 
 class Diann:
+    """Export target fragments to the DIA-NN Parquet schema."""
+
     retain_splines = False
 
     def configure(self, cfg: PredictionConfig) -> None:
+        """Check fragment settings and apply the native writer defaults."""
         if set(cfg.fragments.ion_types or []) - {"b", "y"}:
-            raise ValueError("DIA-NN export supports only b/y ions")
+            msg = "DIA-NN export supports only b/y ions"
+            raise ValueError(msg)
         cfg.fragments.ion_types = cfg.fragments.ion_types or ["b", "y"]
 
     def validate(self, path: Path) -> None:
+        """Check the output path and prerequisites before prediction."""
         if path.suffix != ".parquet":
-            raise ValueError("--out-lib must name a new .parquet file")
+            msg = "--out-lib must name a new .parquet file"
+            raise ValueError(msg)
 
     write = staticmethod(write_library)

@@ -34,30 +34,37 @@ def digest(path, dest):
     )
     manifest = json.loads((dest / "manifest.json").read_text())
     if manifest["schema_version"] != "0.1" or manifest["request"]["profile"] != "hye":
-        raise ValueError("unexpected protein-fasta manifest")
+        msg = "unexpected protein-fasta manifest"
+        raise ValueError(msg)
     if list(manifest["sources_sha256"].values()) != [sha(path)]:
-        raise ValueError("wrong protein-fasta input")
+        msg = "wrong protein-fasta input"
+        raise ValueError(msg)
     for name in ("precursors.parquet", "proteins.parquet"):
         if sha(dest / name) != manifest["files_sha256"][name]:
-            raise ValueError(f"checksum mismatch for {name}")
+            msg = f"checksum mismatch for {name}"
+            raise ValueError(msg)
     table = pq.read_table(
         dest / "precursors.parquet",
         columns=["id", "form_id", "peptidoform", "charge", "precursor_mz"],
     )
     if len(table) != manifest["counts"]["precursors"]:
-        raise ValueError("wrong precursor count")
+        msg = "wrong precursor count"
+        raise ValueError(msg)
     return table, manifest["counts"]
 
 
 def prepare(path, shards):
     if sha(path) != FASTA_SHA256:
-        raise ValueError("wrong HYE FASTA checksum")
+        msg = "wrong HYE FASTA checksum"
+        raise ValueError(msg)
     if shards < 1:
-        raise ValueError("expected a positive shard count")
+        msg = "expected a positive shard count"
+        raise ValueError(msg)
     dest = Path("protein-fasta")
     precursors, counts = digest(path, dest)
     if counts["unique_peptides"] != 678725 or len(precursors) != 900193:
-        raise ValueError("incomplete three-species digest")
+        msg = "incomplete three-species digest"
+        raise ValueError(msg)
     headers = pq.read_table(dest / "proteins.parquet", columns=["header"])["header"]
     species = Counter(header.split()[0].rsplit("_", 1)[-1] for header in headers.to_pylist())
     species["excluded"] = counts["excluded_records"]
@@ -115,24 +122,28 @@ def run_shard(name):
     dest = path / "results"
     report = json.loads((path / "stdout.json").read_text())
     if report != json.loads((dest / "manifest.json").read_text()):
-        raise ValueError(f"manifest mismatch for {name}")
+        msg = f"manifest mismatch for {name}"
+        raise ValueError(msg)
     tables = {}
     for task, info in report["outputs"].items():
         output = dest / info["file"]
         if sha(output) != info["sha256"]:
-            raise ValueError(f"checksum mismatch in {output}")
+            msg = f"checksum mismatch in {output}"
+            raise ValueError(msg)
         tables[task] = pq.read_table(output)
     ids = tables["rt"]["id"].to_numpy()
     peaks = tables["ms2"]
     unique, counts = np.unique(peaks["id"].to_numpy(), return_counts=True)
     if not np.array_equal(ids, unique) or not np.array_equal(ids, tables["im"]["id"].to_numpy()):
-        raise ValueError(f"inconsistent IDs in {name}")
+        msg = f"inconsistent IDs in {name}"
+        raise ValueError(msg)
     if (
         counts.min() < 4
         or counts.max() > 12
         or len(ids) + report["excluded"]["fragments"] != report["input_rows"]
     ):
-        raise ValueError(f"inconsistent counts in {name}")
+        msg = f"inconsistent counts in {name}"
+        raise ValueError(msg)
     for task, column in [
         ("rt", "rt"),
         ("im", "ccs"),
@@ -142,7 +153,8 @@ def run_shard(name):
     ]:
         values = tables[task][column].to_numpy()
         if not np.isfinite(values).all() or (column != "rt" and values.min() <= 0):
-            raise ValueError(f"invalid {column} in {name}")
+            msg = f"invalid {column} in {name}"
+            raise ValueError(msg)
     return {
         "seconds": seconds,
         "precursors": len(ids),
@@ -158,7 +170,8 @@ def main():
     parser.add_argument("--shards", type=int, default=48)
     args = parser.parse_args()
     if Path("/proc/net/route").read_text().splitlines()[1:]:
-        raise RuntimeError("run with Docker --network none")
+        msg = "run with Docker --network none"
+        raise RuntimeError(msg)
     start = time.monotonic()
     run = prepare(args.fasta, args.shards)
     run.update(

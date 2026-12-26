@@ -1,12 +1,17 @@
+# Arrow and NumPy expose partial signatures for table and array operations.
+# pyright: reportUnknownMemberType=false
 """Prosit PTM encoders and direct CPU SavedModel inference.
 
 The residue codes and the gain/loss counts in _koina/data/ptm.json are adapted
 from wilhelm-lab/koina d1761699 under Apache-2.0. Counts are H,C,N,O,P,S.
 """
 
+from __future__ import annotations
+
 import json
 from contextlib import contextmanager
 from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import pyarrow as pa
@@ -15,6 +20,13 @@ from ._koina import fragment_mz, ions, masking, rt
 from .core import STANDARD_MODS, check_charge, check_nce, spectrum
 from .model_runtime import TensorFlowCPU
 from .registry import MODELS
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Generator
+
+    from numpy.typing import NDArray
+
+    from peptide_predictors.core import Peptide
 
 COUNTS = json.loads((Path(__file__).parent / "_koina/data/ptm.json").read_text(encoding="utf-8"))
 MODS = {(k[0], int(k[2:])) for k in COUNTS if not k.startswith("_")}
@@ -25,10 +37,10 @@ INSTRUMENTS = {"LUMOS": 0, "ASTRAL": 1, "ECLIPSE": 2}
 METHODS = {"HCD": 2, "CID": 1}
 
 
-def mass_sequence(p):
+def mass_sequence(p: Peptide) -> str:
     """Use signed monoisotopic shifts so Pyteomics never needs a vocabulary server."""
 
-    def shift(m):
+    def shift(m: int) -> str:
         return f"[{SHIFTS[m]:+.6f}]"
 
     prefix = shift(p.nterm) + "-" if p.nterm else ""
@@ -37,7 +49,10 @@ def mass_sequence(p):
     )
 
 
-def encode(peptides, length=32):
+def encode(
+    peptides: list[Peptide], length: int = 32
+) -> tuple[NDArray[Any], NDArray[Any], NDArray[Any]]:
+    """Return residue tokens and elemental gain and loss tensors."""
     tokens = np.zeros((len(peptides), length), np.int64)
     gain = np.zeros((*tokens.shape, 6), np.int64)
     loss = np.zeros_like(gain)
@@ -52,18 +67,21 @@ def encode(peptides, length=32):
     return tokens, gain, loss
 
 
-def _label_tokens(peptides):
+def _label_tokens(peptides: list[Peptide]) -> NDArray[Any]:
     tokens = np.zeros((len(peptides), 32), np.int64)
     for i, p in enumerate(peptides):
         tokens[i, 0] = 25 if p.nterm else 21
         tokens[i, len(p.sequence) + 1] = 22
         for j, aa in enumerate(p.sequence):
-            tokens[i, j + 1] = {35: 23, 2114: 24}.get(p.mods.get(j), rt.amino_acids[aa])
+            tokens[i, j + 1] = {35: 23, 2114: 24}.get(p.mods.get(j, 0), rt.amino_acids[aa])
     return tokens
 
 
 class PrositPTM(TensorFlowCPU):
-    def __init__(self, name):
+    """Encode residue changes and evaluate a modification-aware Prosit model."""
+
+    def __init__(self, name: str) -> None:
+        """Resolve the encoder and prediction task from the registry."""
         self.name = name
         spec = MODELS[name]
         self.is_rt = "rt" in spec["tasks"]
@@ -78,7 +96,8 @@ class PrositPTM(TensorFlowCPU):
             else {"normalization": "base peak after charge and length masking"}
         )
 
-    def validate(self, p, row):
+    def validate(self, p: Peptide, row: dict[str, Any]) -> None:
+        """Reject unsupported modifications, peptide lengths or acquisition settings."""
         if self.tokenized:
             # The ptm2 encoder uses a private 9990 label without a public mass definition.
             p.validate(
@@ -92,12 +111,15 @@ class PrositPTM(TensorFlowCPU):
             check_charge(row["charge"], 6)
             check_nce(row["nce"])
             if row["fragmentation"] not in METHODS:
-                raise ValueError("fragmentation must be HCD or CID")
+                msg = "fragmentation must be HCD or CID"
+                raise ValueError(msg)
             if self.lac and str(row["instrument"]).upper() not in INSTRUMENTS:
-                raise ValueError("expected Lumos, Astral or Eclipse")
+                msg = "expected Lumos, Astral or Eclipse"
+                raise ValueError(msg)
 
     @contextmanager
-    def network(self, path):
+    def network(self, path: Path) -> Generator[Callable[..., Any]]:
+        """Open the local model and expose its batch inference callable."""
         import tensorflow as tf
 
         if self.tokenized:
@@ -115,9 +137,10 @@ class PrositPTM(TensorFlowCPU):
                 inputs = {k: graph.get_tensor_by_name(v.name) for k, v in signature.inputs.items()}
                 (output,) = signature.outputs.values()
 
-                def evaluate(**features):
+                def evaluate(**features: NDArray[Any]) -> NDArray[Any]:
                     if inputs.keys() != features.keys():
-                        raise ValueError(f"incorrect PTM inputs, expected {list(inputs)}")
+                        msg = f"incorrect PTM inputs, expected {list(inputs)}"
+                        raise ValueError(msg)
                     return session.run(
                         output.name,
                         {
@@ -133,9 +156,10 @@ class PrositPTM(TensorFlowCPU):
             fn = model.signatures["serving_default"]
             spec = fn.structured_input_signature[1]
 
-            def infer(**features):
+            def infer(**features: NDArray[Any]) -> NDArray[Any]:
                 if spec.keys() != features.keys():
-                    raise ValueError(f"incorrect PTM inputs, expected {list(spec)}")
+                    msg = f"incorrect PTM inputs, expected {list(spec)}"
+                    raise ValueError(msg)
                 (out,) = fn(
                     **{k: tf.convert_to_tensor(x, dtype=spec[k].dtype) for k, x in features.items()}
                 ).values()
@@ -143,7 +167,10 @@ class PrositPTM(TensorFlowCPU):
 
             yield infer
 
-    def features(self, peptides, rows):
+    def features(
+        self, peptides: list[Peptide], rows: list[dict[str, Any]]
+    ) -> dict[str, NDArray[Any]]:
+        """Build the named tensors for the selected Prosit signature."""
         if self.tokenized:
             features = {("input_1" if self.is_rt else "modified_sequence"): _label_tokens(peptides)}
         else:
@@ -162,13 +189,21 @@ class PrositPTM(TensorFlowCPU):
                 )
         return features
 
-    def predict(self, infer, peptides, rows, ids):
+    def predict(
+        self,
+        infer: Callable[..., Any],
+        peptides: list[Peptide],
+        rows: list[dict[str, Any]],
+        ids: pa.Array[Any] | pa.ChunkedArray[Any],
+    ) -> pa.Table:
+        """Return the batch predictions in input order as an Arrow table."""
         features = self.features(peptides, rows)
         raw = infer(**features)
         if not np.isfinite(raw).all():
-            raise ValueError("nonfinite Prosit output")
+            msg = "nonfinite Prosit output"
+            raise ValueError(msg)
         if self.is_rt:
-            return pa.table({"id": ids, "rt": raw.reshape(-1)})
+            return pa.Table.from_pydict({"id": ids, "rt": raw.reshape(-1)})
         mask = masking.create_masking(
             features["precursor_charge_onehot"], [len(p.sequence) for p in peptides]
         )

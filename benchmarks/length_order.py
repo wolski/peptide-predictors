@@ -47,15 +47,15 @@ def cohort():
     for i, j in enumerate(order):
         form, z = keys[j]
         rows.append(
-            dict(
-                id=i,
-                peptidoform=form,
-                charge=z,
-                precursor_mz=records[form, z],
-                nce=30.0,
-                instrument="Lumos",
-                fragmentation="HCD",
-            )
+            {
+                "id": i,
+                "peptidoform": form,
+                "charge": z,
+                "precursor_mz": records[form, z],
+                "nce": 30.0,
+                "instrument": "Lumos",
+                "fragmentation": "HCD",
+            }
         )
     assert len(rows) == COUNT
     return pa.Table.from_pylist(rows)
@@ -89,16 +89,16 @@ def measure(call, model, source, mode):
     restored = perf_counter_ns()
     result = encode(output)
     end = perf_counter_ns()
-    stats = dict(
-        total_ns=end - start,
-        read_ns=read - start,
-        sort_ns=prepared - read,
-        api_ns=predicted - prepared,
-        restore_ns=restored - predicted,
-        write_ns=end - restored,
-        rows=len(output),
-        output_bytes=len(result),
-    )
+    stats = {
+        "total_ns": end - start,
+        "read_ns": read - start,
+        "sort_ns": prepared - read,
+        "api_ns": predicted - prepared,
+        "restore_ns": restored - predicted,
+        "write_ns": end - restored,
+        "rows": len(output),
+        "output_bytes": len(result),
+    }
     decoded = pq.ParquetFile(pa.BufferReader(result)).read()
     ids = decoded["id"].to_numpy()
     np.testing.assert_array_equal(ids[np.r_[True, np.diff(ids) != 0]], np.arange(COUNT))
@@ -114,15 +114,16 @@ def compare(left, right):
         if a.equals(b):
             continue
         if name not in {"rt", "ccs", "predicted_im", "intensity", "coefficients", "knots"}:
-            raise AssertionError(f"Changed column {name}")
+            msg = f"Changed column {name}"
+            raise AssertionError(msg)
         if pa.types.is_fixed_size_list(a.type):
             a, b = pc.list_flatten(a), pc.list_flatten(b)
         x, y = a.to_numpy(), b.to_numpy()
-        diffs[name] = dict(
-            max_abs=float(np.max(np.abs(x - y))),
-            changed=int(np.count_nonzero(x != y)),
-            outside=int(np.count_nonzero(~np.isclose(y, x, rtol=1e-5, atol=1e-6))),
-        )
+        diffs[name] = {
+            "max_abs": float(np.max(np.abs(x - y))),
+            "changed": int(np.count_nonzero(x != y)),
+            "outside": int(np.count_nonzero(~np.isclose(y, x, rtol=1e-5, atol=1e-6))),
+        }
     return diffs
 
 
@@ -145,14 +146,14 @@ def benchmark(model, task, source):
                 with patch.object(AlphaMS2, "predict", method):
                     tables[mode], timings[mode] = measure(call, model, source, mode)
             differences = {k: compare(tables["mixed"], tables[k]) for k in modes[1:]}
-            row = dict(
-                model=model,
-                task=task,
-                trial=trial,
-                order=order,
-                times=timings,
-                differences=differences,
-            )
+            row = {
+                "model": model,
+                "task": task,
+                "trial": trial,
+                "order": order,
+                "times": timings,
+                "differences": differences,
+            }
             print(json.dumps(row), file=f, flush=True)
             print(
                 model,

@@ -1,7 +1,12 @@
+# Arrow and NumPy expose partial signatures for table and array operations.
+# pyright: reportUnknownMemberType=false
 """Integration against pinned public inputs. Run with PEPTIDE_MODELS set."""
+
+from __future__ import annotations
 
 import os
 from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import pyarrow as pa
@@ -10,22 +15,27 @@ from ion_masses import ion_masses
 
 from peptide_predictors import predict_ms2, predict_rt, predict_splines
 
-pytestmark = pytest.mark.models
+if TYPE_CHECKING:
+    from collections.abc import Callable
+    from unittest.mock import MagicMock
+
+# Only the public-reference tests below require external weights.
 data = np.load(Path(__file__).with_name("reference.npz"), allow_pickle=False)
 
 
 @pytest.fixture(scope="module")
-def models():
+def models() -> Path:
     if "PEPTIDE_MODELS" not in os.environ:
         pytest.skip("set PEPTIDE_MODELS to the local model pack")
     return Path(os.environ["PEPTIDE_MODELS"])
 
 
-def inputs(seq, **columns):
+def inputs(seq: Any, **columns: Any) -> pa.Table:
     return pa.table({"id": [f"p{i}" for i in range(len(seq))], "peptidoform": seq, **columns})
 
 
-def test_rt(models):
+@pytest.mark.models
+def test_rt(models: Path) -> None:
     table = inputs(data["rt_peptide_sequences"])
     output = predict_rt(table, model_dir=models, batch_size=3)
     assert output["id"].equals(table["id"])
@@ -33,7 +43,8 @@ def test_rt(models):
     np.testing.assert_allclose(output["rt"], data["rt_rt"], atol=1e-5, rtol=0)
 
 
-def test_altimeter(models):
+@pytest.mark.models
+def test_altimeter(models: Path) -> None:
     table = inputs(
         [
             "AAAAAA",
@@ -54,6 +65,7 @@ def test_altimeter(models):
     expected = published.copy()
     formulas = ion_masses()
     for i, label in enumerate(result["annotation"].to_pylist()):
+        assert isinstance(label, str)
         if label.startswith("I"):
             individual, cumulative = formulas[label]
             assert published[i] == np.float32(cumulative), label
@@ -61,7 +73,9 @@ def test_altimeter(models):
     assert np.count_nonzero(expected != published) == 51
     np.testing.assert_array_equal(result["mz"], expected)
     coefs = data["alt_coefs"].transpose(0, 2, 1)[valid]
-    np.testing.assert_allclose(result["coefficients"].to_pylist(), coefs, atol=1e-5, rtol=0)
+    np.testing.assert_allclose(
+        np.array(result["coefficients"].to_pylist()), coefs, atol=1e-5, rtol=0
+    )
     np.testing.assert_array_equal(result["knots"][0].as_py(), data["alt_knots"])
     fixed = predict_ms2(table, model="altimeter", model_dir=models, batch_size=2)
     assert fixed["id"].equals(result["id"])
@@ -71,7 +85,8 @@ def test_altimeter(models):
     np.testing.assert_allclose(fixed["intensity"], expected, atol=1e-5, rtol=0)
 
 
-def test_unispec(models):
+@pytest.mark.models
+def test_unispec(models: Path) -> None:
     import torch
 
     table = inputs(
@@ -92,7 +107,8 @@ def test_unispec(models):
     )
 
 
-def test_unispec_intact_projection(models):
+@pytest.mark.models
+def test_unispec_intact_projection(models: Path) -> None:
     import pyarrow.compute as pc
 
     from peptide_predictors import core
@@ -109,7 +125,8 @@ def test_unispec_intact_projection(models):
     assert core.run(source, adapter, models, 2).equals(expected)
 
 
-def test_prosit_hcd(models):
+@pytest.mark.models
+def test_prosit_hcd(models: Path) -> None:
     # Skip the two Koina examples with unmodified C, outside the supported profile.
     table = inputs(
         ["AA", "PEPTIPEPTIPEPTIPEPTIPEPTIPEPT", "RHKDESTNQC[UNIMOD:4]GPAVILMFYW"],
@@ -123,7 +140,8 @@ def test_prosit_hcd(models):
     assert result["mz"][0].as_py() == pytest.approx(90.05495, abs=1e-5)
 
 
-def test_prosit_timstof(models):
+@pytest.mark.models
+def test_prosit_timstof(models: Path) -> None:
     table = inputs(
         data["tof_seq"].ravel(), charge=data["tof_charge"].ravel(), nce=data["tof_ce"].ravel()
     )
@@ -133,7 +151,8 @@ def test_prosit_timstof(models):
     assert len(set(result["id"].to_pylist())) == 1000
 
 
-def test_parquet_cli(models, tmp_path, monkeypatch):
+@pytest.mark.models
+def test_parquet_cli(models: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     import sys
 
     import pyarrow.parquet as pq
@@ -160,3 +179,108 @@ def test_parquet_cli(models, tmp_path, monkeypatch):
     with pytest.raises(SystemExit, match="2"):
         main()
     assert pq.read_table(dest).equals(out)
+
+
+def test_torch_context(tmp_path: Path, modules: Callable[..., MagicMock]) -> None:
+    from peptide_predictors.torch_models import TorchCPU
+
+    torch = modules("torch")
+    with TorchCPU.open(tmp_path) as infer:
+        infer(np.ones((2, 3)))
+    torch.jit.load.assert_called_once_with(str(tmp_path), map_location="cpu")
+    torch.inference_mode.assert_called_once()
+
+
+def test_chronologer_encoding() -> None:
+    from unittest.mock import MagicMock
+
+    from peptide_predictors.core import Peptide
+    from peptide_predictors.torch_models import Chronologer
+
+    model = Chronologer()
+    with pytest.raises(ValueError, match="cyclization"):
+        model.validate(Peptide.parse("AE[UNIMOD:27]K"), {})
+    infer = MagicMock()
+    infer.return_value.numpy.return_value = np.array([3.0, 4.0])
+    peptides = [Peptide.parse(s) for s in ("E[UNIMOD:27]K", "C[UNIMOD:385]AA")]
+    for p in peptides:
+        model.validate(p, {})
+    assert model.predict(infer, peptides, [{}, {}], pa.array([1, 2]))["rt"].to_pylist() == [
+        3.0,
+        4.0,
+    ]
+    assert infer.call_args.args[0][:, 0].tolist() == [40, 41]
+    infer.return_value.numpy.return_value = np.array([np.nan])
+    with pytest.raises(ValueError, match="non-finite"):
+        model.predict(infer, peptides, [{}, {}], pa.array([1, 2]))
+
+
+def test_unispec_backend_paths(
+    modules: Callable[..., MagicMock], row: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from unittest.mock import MagicMock
+
+    from peptide_predictors import torch_models as tm
+    from peptide_predictors.core import Peptide
+
+    model = tm.UniSpec()
+    torch = modules("torch")
+    raw = np.ones((1, model.math.dicsz), dtype=np.float32)
+    infer = MagicMock()
+    infer.return_value.numpy.return_value = raw
+    peptide = Peptide.parse(row["peptidoform"])
+    model.peak_limit = None
+    for arch in ("x86_64", "aarch64"):
+        monkeypatch.setattr(tm.sys, "platform", "linux")
+        monkeypatch.setattr(tm.platform, "machine", lambda arch=arch: arch)
+        model.intact_by = arch == "aarch64"
+        result = model.predict(infer, [peptide], [row], pa.array([1]))
+        assert len(result) > 0
+        if model.intact_by:
+            assert all(
+                isinstance(x, str) and x.startswith(("b", "y"))
+                for x in result["annotation"].to_pylist()
+            )
+    torch.backends.mkldnn.flags.assert_called_once_with(enabled=False)
+    raw.fill(0)
+    with pytest.raises(ValueError, match="invalid UniSpec"):
+        model.predict(infer, [peptide], [row], pa.array([1]))
+
+
+def test_altimeter_output_shapes(row: dict[str, Any]) -> None:
+    from unittest.mock import MagicMock
+
+    from peptide_predictors.core import Peptide
+    from peptide_predictors.energy import NATIVE_KNOTS
+    from peptide_predictors.torch_models import Altimeter, AltimeterSplines
+
+    model = Altimeter()
+    model.peak_limit = None
+    peptide = Peptide.parse(row["peptidoform"])
+    size = model.ions.dicsz
+    coef = np.ones((1, 4, size))
+    tensors = [MagicMock() for _ in range(3)]
+    for tensor, value in zip(
+        tensors, [coef, NATIVE_KNOTS[None, :], np.ones((1, size))], strict=True
+    ):
+        tensor.numpy.return_value = value
+    infer = MagicMock(return_value=tensors)
+    args = (infer, [peptide], [row], pa.array([17]))
+    curves = AltimeterSplines().predict(*args)
+    assert len(curves) > 0
+    assert curves["coefficients"][0].as_py() == [1.0] * 4
+    assert "knots" not in model.predict(*args).column_names
+    model.retain_splines = True
+    peaks = model.predict(*args)
+    assert "knots" in peaks.column_names
+    assert np.all(np.asarray(peaks["mz"]) > 0)
+    coef[0, 0, 0] = np.nan
+    with pytest.raises(ValueError, match="non-finite Altimeter"):
+        model.predict(*args)
+
+
+def test_duplicate_knots() -> None:
+    from peptide_predictors.torch_models import cubic_basis
+
+    with pytest.raises(ValueError, match="strictly increasing"):
+        cubic_basis(np.ones((1, 8)), np.ones(1))

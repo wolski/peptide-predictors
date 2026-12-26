@@ -5,19 +5,24 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-from collections.abc import Iterable, Iterator
 from contextlib import ExitStack
 from dataclasses import dataclass
-from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import polars as pl
 import pyarrow.parquet as pq
 
-from .config import Fragments
 from .energy import NATIVE_KNOTS
 from .torch_models import cubic_basis
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable, Iterator
+    from pathlib import Path
+
+    from numpy.typing import NDArray
+
+    from .config import Fragments
 
 VERSION = 1
 ORIGINS = ("origins.parquet", "occurrences.parquet", "proteins.parquet")
@@ -26,6 +31,7 @@ LABEL = r"^([by])([1-9][0-9]*)(?:[-](H2O|NH3))?(?:[+^]([1-9][0-9]*))?$"
 
 
 def checksum(path: Path) -> str:
+    """Hash the file contents for the reusable library manifest."""
     with path.open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
@@ -36,7 +42,7 @@ def publish(stage: Path, dest: Path) -> None:
         os.link(stage, dest)
         return
     dest.mkdir()
-    linked = []
+    linked: list[Path] = []
     try:
         for item in sorted(stage.iterdir(), key=lambda p: p.name == "manifest.json"):
             os.link(item, dest / item.name)
@@ -72,7 +78,7 @@ def candidates(frame: pl.DataFrame) -> pl.DataFrame:
     )
 
 
-def _dot(weights: np.ndarray) -> pl.Expr:
+def _dot(weights: NDArray[Any]) -> pl.Expr:
     return (
         pl.sum_horizontal(
             [
@@ -86,24 +92,35 @@ def _dot(weights: np.ndarray) -> pl.Expr:
 
 
 class Scalar:
-    def __init__(self, energy: dict, nce: float, area: bool):
+    """Keep the original intensity for an energy-independent or fixed spectrum."""
+
+    def __init__(self, energy: dict[str, Any], nce: float, area: bool) -> None:  # noqa: ARG002 - shared adapter signature
+        """Check whether the requested NCE matches the fixed spectrum."""
         if energy["nce"] is not None and energy["nce"] != nce:
-            raise ValueError(f"fixed spectrum is valid only at NCE {energy['nce']}")
+            msg = f"fixed spectrum is valid only at NCE {energy['nce']}"
+            raise ValueError(msg)
 
     def evaluate(self, frame: pl.DataFrame) -> pl.DataFrame:
+        """Attach reference intensities and the scores used for fragment ranking."""
         return frame.with_columns(pl.col("intensity").alias("score"))
 
 
 class Curve:
-    def __init__(self, energy: dict, nce: float, area: bool):
+    """Evaluate cubic fragment curves and derive ranking scores."""
+
+    def __init__(self, energy: dict[str, Any], nce: float, area: bool) -> None:
+        """Check the spline domain and precompute evaluation and ranking weights."""
         knots = np.asarray(energy["knots"], dtype=np.float32)
         if not np.array_equal(knots, NATIVE_KNOTS.astype(np.float32)):
-            raise ValueError("unexpected library knots")
+            msg = "unexpected library knots"
+            raise ValueError(msg)
         if not knots[0] < nce < knots[-1]:
-            raise ValueError("NCE outside spline domain")
+            msg = "NCE outside spline domain"
+            raise ValueError(msg)
         grid = np.asarray(energy["grid"], dtype=float)
         if energy["kind"] == "fitted" and not grid[0] <= nce <= grid[-1]:
-            raise ValueError("NCE outside fitted range")
+            msg = "NCE outside fitted range"
+            raise ValueError(msg)
         basis = cubic_basis(np.broadcast_to(knots, (len(grid) + 1, 8)), np.r_[nce, grid])
         self.value = _dot(basis[0])
         self.score = self.value
@@ -112,6 +129,7 @@ class Curve:
             self.score = _dot(weights @ ((basis[1:-1] + basis[2:]) / 2))
 
     def evaluate(self, frame: pl.DataFrame) -> pl.DataFrame:
+        """Attach reference intensities and the scores used for fragment ranking."""
         return frame.with_columns(self.value.alias("intensity"), self.score.alias("score"))
 
 
@@ -157,7 +175,8 @@ def select(frame: pl.DataFrame, f: Fragments) -> pl.DataFrame:
 def _scan(path: Path) -> Iterator[pl.DataFrame]:
     """Coalesce a group split at a scan boundary before filtering and ranking."""
     tail = None
-    for batch in pl.scan_parquet(path, glob=False).collect_batches(chunk_size=131072):
+    for chunk in pl.scan_parquet(path, glob=False).collect_batches(chunk_size=131072):
+        batch = chunk
         if tail is not None:
             batch = pl.concat([tail, batch])
         last = batch["spectrum_id"][-1]
@@ -171,6 +190,8 @@ def _scan(path: Path) -> Iterator[pl.DataFrame]:
 
 @dataclass
 class Spectra:
+    """Pair precursor metadata with a stream of complete fragment groups."""
+
     dataset: Path
     ions: pl.DataFrame
     batches: Iterable[pl.DataFrame]
@@ -178,37 +199,42 @@ class Spectra:
 
     def checked(self) -> Iterator[pl.DataFrame]:
         """Validate identities, numeric ranges and complete, disjoint batches."""
-        seen = set()
+        seen: set[int] = set()
         for frame in self.batches:
             if not len(frame):
                 continue
             ids = frame["spectrum_id"].unique().to_list()
             if seen.intersection(ids):
-                raise ValueError("spectrum repeated across fragment batches")
+                msg = "spectrum repeated across fragment batches"
+                raise ValueError(msg)
             seen.update(ids)
             if self.meta["collision_energy"]["kind"] == "fixed":
                 signal = pl.col("intensity")
             else:
                 signal = pl.col("coefficients").arr.explode(empty_as_null=False)
-            if any(frame.null_count().row(0)) or not frame.select(
+            if any(frame.null_count().row(0)) or frame.select(
                 (signal.is_not_null() & signal.is_finite() & (signal >= 0)).all(),
                 (pl.col("mz").is_finite() & (pl.col("mz") > 0)).all(),
-            ).row(0) == (True, True):
-                raise ValueError("invalid fragment in library")
+            ).row(0) != (True, True):
+                msg = "invalid fragment in library"
+                raise ValueError(msg)
             yield frame
         if seen != set(self.ions["spectrum_id"].to_list()):
-            raise ValueError("fragment IDs do not match precursor coverage")
+            msg = "fragment IDs do not match precursor coverage"
+            raise ValueError(msg)
 
     def save(self, root: Path) -> None:
+        """Stream validated fragments and write the manifest after the data files."""
         root.mkdir()
         for name in ORIGINS:
             os.link(self.dataset / name, root / name)
         self.ions.write_parquet(root / "ions.parquet")
         count = 0
         with ExitStack() as stack:
+            writer = None
             for batch in self.checked():
                 table = batch.to_arrow()
-                if count == 0:
+                if writer is None:
                     writer = stack.enter_context(
                         pq.ParquetWriter(
                             root / "fragments.parquet", table.schema, compression="zstd"
@@ -217,7 +243,8 @@ class Spectra:
                 writer.write_table(table)
                 count += len(batch)
         if not count:
-            raise ValueError("no candidate fragments")
+            msg = "no candidate fragments"
+            raise ValueError(msg)
         self.meta.update(
             format="parquet",
             library_version=VERSION,
@@ -229,7 +256,8 @@ class Spectra:
 
     @classmethod
     def read(cls, root: Path) -> Spectra:
-        meta = json.loads((root / "manifest.json").read_text())
+        """Verify a saved library before exposing its lazy fragment stream."""
+        meta: dict[str, Any] | None = json.loads((root / "manifest.json").read_text())
         if (
             not isinstance(meta, dict)
             or meta.get("library_version") != VERSION
@@ -237,10 +265,12 @@ class Spectra:
             or not isinstance(meta.get("files"), dict)
             or set(meta["files"]) != set(FILES)
         ):
-            raise ValueError("unsupported or incomplete spectral library manifest")
+            msg = "unsupported or incomplete spectral library manifest"
+            raise ValueError(msg)
         for key in FILES:
             if checksum(root / key) != meta["files"][key]:
-                raise ValueError(f"library checksum mismatch: {key}")
+                msg = f"library checksum mismatch: {key}"
+                raise ValueError(msg)
         cfg = meta["settings"]
         energy = meta["collision_energy"]
         model = meta["models"]["ms2"]
@@ -253,13 +283,16 @@ class Spectra:
             else "fitted"
         )
         if model != cfg["predictors"]["ms2"]["model"] or energy["kind"] != kind:
-            raise ValueError("inconsistent library model or energy representation")
+            msg = "inconsistent library model or energy representation"
+            raise ValueError(msg)
         if kind == "fixed":
             expected = None if model == "ms2pip-hcd2021" else cfg["instrument"]["nce"]
             if energy["nce"] != expected:
-                raise ValueError("inconsistent fixed spectrum energy")
+                msg = "inconsistent fixed spectrum energy"
+                raise ValueError(msg)
         elif energy["grid"] != settings["grid"]:
-            raise ValueError("inconsistent collision energy grid")
+            msg = "inconsistent collision energy grid"
+            raise ValueError(msg)
         ions = pl.read_parquet(root / "ions.parquet", glob=False)
         path = root / "fragments.parquet"
         if (
@@ -267,19 +300,22 @@ class Spectra:
             or ions["id"].n_unique() != len(ions)
             or pq.ParquetFile(path).metadata.num_rows != meta["fragments"]
         ):
-            raise ValueError("invalid library row counts or precursor IDs")
+            msg = "invalid library row counts or precursor IDs"
+            raise ValueError(msg)
         return cls(root, ions, _scan(path), meta)
 
     def selected(
         self, ions: pl.DataFrame, f: Fragments, nce: float, *, area: bool = False
     ) -> Iterator[pl.DataFrame]:
+        """Map spectra to engine IDs, evaluate intensities and filter peaks."""
         energy = self.meta["collision_energy"]
         evaluator = {"fixed": Scalar, "fitted": Curve, "native": Curve}[energy["kind"]](
             energy, nce, area
         )
         mapping = ions.select("spectrum_id", "id").sort("spectrum_id")
         if mapping["spectrum_id"].n_unique() != len(mapping):
-            raise ValueError("ambiguous spectrum identity within one engine")
+            msg = "ambiguous spectrum identity within one engine"
+            raise ValueError(msg)
         for frame in self.checked():
             # Search only the current batch. Hashing the entire precursor table per batch
             # makes streaming quadratic on a full proteome.
@@ -294,7 +330,6 @@ class Spectra:
                 continue
             subset = mapping[matches]
             peaks = frame.join(subset, on="spectrum_id", how="inner", maintain_order="left")
-            if len(peaks):
-                retained = select(evaluator.evaluate(peaks), f)
-                if len(retained):
-                    yield retained
+            retained = select(evaluator.evaluate(peaks), f)
+            if len(retained):
+                yield retained

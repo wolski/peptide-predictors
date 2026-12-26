@@ -4,8 +4,10 @@ Architecture and normalization follow mzLib PredictionClients/LocalModels,
 PrositNetwork.cs and Prosit2026MetaMorpheusPTM.cs (see docs/models.md).
 """
 
+from __future__ import annotations
+
 from contextlib import contextmanager
-from typing import ClassVar
+from typing import TYPE_CHECKING, Any, BinaryIO, ClassVar
 
 import numpy as np
 import pyarrow as pa
@@ -14,26 +16,38 @@ from ._koina.fragment_mz import get_fragments
 from .core import check_charge, check_nce, spectrum
 from .ptm import METHODS, MODS, NTERM, encode, mass_sequence
 
+if TYPE_CHECKING:
+    from collections.abc import Callable, Generator
+    from pathlib import Path
 
-def _integer(f):
+    from peptide_predictors.core import Peptide
+
+
+_CONTINUATION_BIT = 0x80
+_FLOAT32_CODE = 6
+
+
+def _integer(f: BinaryIO) -> int:
     """Read a nonnegative .NET 7-bit encoded integer."""
     value = 0
     for offset in range(0, 35, 7):
         x = f.read(1)
         if not x:
-            raise ValueError("incomplete TorchSharp header")
+            msg = "incomplete TorchSharp header"
+            raise ValueError(msg)
         value |= (x[0] & 127) << offset
-        if x[0] < 128:
+        if x[0] < _CONTINUATION_BIT:
             return value
-    raise ValueError("invalid TorchSharp header")
+    msg = "invalid TorchSharp header"
+    raise ValueError(msg)
 
 
-def _network():
+def _network() -> Any:
     import torch
     from torch import nn
 
     class Network(nn.Module):
-        def __init__(self):
+        def __init__(self) -> None:
             super().__init__()
             self.embedding = nn.Embedding(26, 16)
             self.modification = nn.Linear(12, 16)
@@ -48,7 +62,7 @@ def _network():
             self.decoder_attention = nn.Linear(49, 49)
             self.output = nn.Linear(512, 6)
 
-        def forward(self, tokens, counts, settings):
+        def forward(self, tokens: Any, counts: Any, settings: Any) -> Any:
             residues = self.embedding(tokens)
             delta = self.adapter2(self.adapter1(torch.cat((residues, counts), -1)).relu())
             mods = self.modification(counts) + delta * counts.ne(0).any(-1, keepdim=True)
@@ -71,7 +85,7 @@ def _network():
     return Network()
 
 
-def _load(path):
+def _load(path: Path) -> Any:
     import torch
 
     net = _network()
@@ -80,47 +94,64 @@ def _load(path):
         for _ in range(_integer(f)):
             key = f.read(_integer(f)).decode()
             param = params.pop(key)
-            if _integer(f) != 6 or tuple(_integer(f) for _ in range(_integer(f))) != param.shape:
-                raise ValueError(f"unexpected tensor for {key}")
+            if (
+                _integer(f) != _FLOAT32_CODE
+                or tuple(_integer(f) for _ in range(_integer(f))) != param.shape
+            ):
+                msg = f"unexpected tensor for {key}"
+                raise ValueError(msg)
             data = f.read(4 * param.numel())
             param.copy_(
                 torch.from_numpy(np.frombuffer(data, dtype="<f4").copy()).reshape(param.shape)
             )
         if params or f.read(1):
-            raise ValueError("unexpected TorchSharp parameter count")
+            msg = "unexpected TorchSharp parameter count"
+            raise ValueError(msg)
     return net.eval()
 
 
 class MetaMorpheus:
+    """Read the TorchSharp weights for the Prosit 2026 MetaMorpheus network."""
+
     name = "prosit-2026-metamorpheus"
     sort_by_length_above = 30
     fields = ("charge", "nce", "fragmentation")
-    metadata: ClassVar[dict] = {
+    metadata: ClassVar[dict[str, str]] = {
         "normalization": "base peak after charge and length masking",
         "mz_source": "calculated from sequence",
     }
 
-    def validate(self, p, row):
+    def validate(self, p: Peptide, row: dict[str, Any]) -> None:
+        """Reject unsupported modifications, peptide lengths or acquisition settings."""
         p.validate(max_length=50, mods=MODS, nterm=NTERM, require_cam=False)
         check_charge(row["charge"], 6)
         check_nce(row["nce"])
         if row["fragmentation"] not in METHODS:
-            raise ValueError("expected HCD or CID")
+            msg = "expected HCD or CID"
+            raise ValueError(msg)
 
     @staticmethod
     @contextmanager
-    def open(path):
+    def open(path: Path) -> Generator[Callable[..., Any]]:
+        """Load the verified checkpoint for the lifetime of the prediction batches."""
         import torch
 
         with torch.inference_mode():
             yield _load(path)
 
-    def predict(self, infer, peptides, rows, ids):
+    def predict(
+        self,
+        infer: Callable[..., Any],
+        peptides: list[Peptide],
+        rows: list[dict[str, Any]],
+        ids: pa.Array[Any] | pa.ChunkedArray[Any],
+    ) -> pa.Table:
+        """Return the batch predictions in input order as an Arrow table."""
         import torch
 
-        lengths = np.array([len(p.sequence) for p in peptides])
+        lengths = np.array([len(p.sequence) for p in peptides], dtype=np.intp)
         pad = np.maximum(30, ((lengths + 9) // 10) * 10)
-        n = pad.max() - 1
+        n = int(pad.max()) - 1
         peaks = np.zeros((len(rows), n, 6), dtype=np.float32)
         charge = np.array([r["charge"] for r in rows])
         meta = np.column_stack(
@@ -137,8 +168,9 @@ class MetaMorpheus:
             peaks[idx, : width - 1] = infer(
                 torch.from_numpy(tokens), torch.from_numpy(counts), torch.from_numpy(meta[idx])
             ).numpy()
-        valid = (np.arange(n)[None, :, None] < lengths[:, None, None] - 1) & (
-            np.arange(6) % 3 < charge[:, None, None]
+        valid = np.logical_and(
+            np.less(np.arange(n)[None, :, None], lengths[:, None, None] - 1),
+            np.less(np.arange(6) % 3, charge[:, None, None]),
         )
         peaks[~valid] = 0
         maxima = peaks.max((1, 2), keepdims=True)

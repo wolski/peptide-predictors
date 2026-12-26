@@ -1,18 +1,18 @@
+# Arrow and NumPy expose partial signatures for table and array operations.
+# pyright: reportUnknownMemberType=false
 """Prepare target and decoy identities once, then predict complete Polars batches."""
 
 from __future__ import annotations
 
-from collections.abc import Iterator
 from importlib.metadata import version
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any, cast
 
 import numpy as np
 import polars as pl
 import pyarrow.parquet as pq
 
-from . import _adapter, core
-from .config import PredictionConfig
+from . import _adapter, core  # pyright: ignore[reportPrivateUsage]
 from .energy import NATIVE_KNOTS, EnergyPredictor
 from .mumdia import MuMDIA
 from .parallelism import thread_counts
@@ -22,10 +22,15 @@ from .spectral import Spectra, candidates, checksum
 from .torch_models import Altimeter, UniSpec
 from .workflow import select_precursors
 
+if TYPE_CHECKING:
+    from collections.abc import Iterator, Sequence
+
+    from .config import PredictionConfig
+
 PAIRS = {"mumdia": MuMDIA, "pioneer": Pioneer}
 
 
-def identities(targets: pl.DataFrame, prepare: list[str], stage: Path) -> pl.DataFrame:
+def identities(targets: pl.DataFrame, prepare: Sequence[str], stage: Path) -> pl.DataFrame:
     """Separate writer membership from prediction identity. Share equivalent decoy spectra."""
     rows = targets.select(
         pl.col("id").alias("pair"), "peptidoform", "form_id", "charge", "precursor_mz"
@@ -44,12 +49,16 @@ def identities(targets: pl.DataFrame, prepare: list[str], stage: Path) -> pl.Dat
 
 
 def generate(
-    dataset: Path, digest: dict, cfg: PredictionConfig, model_dir: Path | None, stage: Path
+    dataset: Path,
+    digest: dict[str, Any],
+    cfg: PredictionConfig,
+    model_dir: Path | None,
+    stage: Path,
 ) -> Spectra:
     """Prepare precursor metadata in memory and stream the larger MS2 result."""
     table = pq.ParquetFile(dataset / "precursors.parquet").read()
     selected, excluded = select_precursors(table, cfg)
-    targets = pl.from_arrow(selected)
+    targets = cast("pl.DataFrame", pl.from_arrow(selected))
     ions = identities(targets, cfg.library.prepare_for, stage)
     tasks = cfg.predictors.enabled()
     counts = thread_counts(tasks, cfg.runtime.threads)
@@ -79,7 +88,7 @@ def generate(
     )
     size = cfg.runtime.batch_size
     prepared = core.validate(unique, ms2, size)
-    order = core._length_order(ms2, prepared[1], cfg.runtime.sort_by_length)
+    order = core._length_order(ms2, prepared[1], cfg.runtime.sort_by_length)  # pyright: ignore[reportPrivateUsage]
     properties = {"rt": rt}
     if "im" in tasks:
         properties["im"] = _adapter("im", tasks["im"])
@@ -94,7 +103,9 @@ def generate(
             threads=counts[task],
         )
         cols = ["rt"] if task == "rt" else ["ccs", "predicted_im"]
-        values = pl.from_arrow(result.select(["id", *cols])).rename({"id": "pair"})
+        values = cast("pl.DataFrame", pl.from_arrow(result.select(["id", *cols]))).rename(
+            {"id": "pair"}
+        )
         ions = ions.join(values, on="pair", how="left", validate="m:1", maintain_order="left")
     energy = dict(ms2.info)
     if energy["kind"] == "fixed":
@@ -129,12 +140,13 @@ def generate(
         for result in core.predict_batches(
             unique, ms2, size, prepared, verified["ms2"][0], order, counts["ms2"]
         ):
-            frame = pl.from_arrow(result)
+            frame = cast("pl.DataFrame", pl.from_arrow(result))
             if (
                 "knots" in frame
                 and not (frame["knots"].to_numpy() == np.array(energy["knots"])).all()
             ):
-                raise ValueError("expected shared native Altimeter knots")
+                msg = "expected shared native Altimeter knots"
+                raise ValueError(msg)
             retained = candidates(frame)
             excluded["unsupported_ions"] = (
                 excluded.get("unsupported_ions", 0) + len(frame) - len(retained)

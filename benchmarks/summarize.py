@@ -52,23 +52,23 @@ def summarize(records, baseline):
     errors = [d for r in pairs for d in r["differences"]["sorted"].values()]
     outside = max(sum(d["outside"] for d in r["differences"]["sorted"].values()) for r in pairs)
     status = "outside tolerance" if outside else "within tolerance" if errors else "exact"
-    return dict(
-        model=name,
-        task=task,
-        baseline=baseline,
-        output_rows=sizes.pop(),
-        baseline_ms=round(np.median(original), 3),
-        sorted_ms=round(np.median(ordered), 3),
-        paired_saving_pct=round(np.median(savings), 3),
-        q25_pct=round(np.percentile(savings, 25), 3),
-        q75_pct=round(np.percentile(savings, 75), 3),
-        sorted_wins=int((savings > 0).sum()),
-        sort_and_restore_ms=round(
+    return {
+        "model": name,
+        "task": task,
+        "baseline": baseline,
+        "output_rows": sizes.pop(),
+        "baseline_ms": round(np.median(original), 3),
+        "sorted_ms": round(np.median(ordered), 3),
+        "paired_saving_pct": round(np.median(savings), 3),
+        "q25_pct": round(np.percentile(savings, 25), 3),
+        "q75_pct": round(np.percentile(savings, 75), 3),
+        "sorted_wins": int((savings > 0).sum()),
+        "sort_and_restore_ms": round(
             np.median(ms("sorted", "sort_ns") + ms("sorted", "restore_ns")), 3
         ),
-        parity=status,
-        max_outside_per_trial=outside,
-    )
+        "parity": status,
+        "max_outside_per_trial": outside,
+    }
 
 
 def main():
@@ -78,7 +78,8 @@ def main():
     for path in sorted((ROOT / "raw").glob("*.jsonl")):
         records = [json.loads(s) for s in path.read_text().splitlines()]
         key = records[0]["model"], records[0]["task"]
-        assert key in expected and key not in seen
+        assert key in expected
+        assert key not in seen
         assert all((r["model"], r["task"]) == key for r in records)
         seen.add(key)
         for r in records:

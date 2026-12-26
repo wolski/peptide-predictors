@@ -1,30 +1,50 @@
+# Arrow and NumPy expose partial signatures for table and array operations.
+# pyright: reportUnknownMemberType=false
+"""CPU adapters for Chronologer, UniSpec and Altimeter."""
+
+from __future__ import annotations
+
 import platform
 import re
 import sys
 from collections import defaultdict
 from contextlib import contextmanager
 from threading import Lock
-from typing import ClassVar
+from typing import TYPE_CHECKING, Any, ClassVar, cast
 
 import numpy as np
 import pyarrow as pa
-from numpy.typing import NDArray
 
 from ._koina import rt
 from ._koina.altimeter import FragmentFilter
 from ._koina.unispec import NCE2eV, UniSpecMath
-from .core import check_charge, check_nce, spectrum
+from .core import OXIDATION, check_charge, check_nce, spectrum
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Generator
+    from pathlib import Path
+
+    from numpy.typing import NDArray
+
+    from peptide_predictors.core import Peptide
+
+
+def _fixed_list(values: NDArray[Any], size: int) -> pa.Array[Any]:
+    return cast("pa.Array[Any]", pa.FixedSizeListArray.from_arrays(pa.array(values.ravel()), size))
 
 
 class TorchCPU:
+    """Load a local TorchScript checkpoint in CPU inference mode."""
+
     @staticmethod
     @contextmanager
-    def open(path):
+    def open(path: Path) -> Generator[Callable[..., Any]]:
+        """Load the verified checkpoint for the lifetime of the prediction batches."""
         import torch
 
         model = torch.jit.load(str(path), map_location="cpu").eval()
 
-        def predict(*args):
+        def predict(*args: NDArray[Any]) -> Any:
             with torch.inference_mode():
                 return model(*(torch.from_numpy(x) for x in args))
 
@@ -32,6 +52,8 @@ class TorchCPU:
 
 
 class Chronologer(TorchCPU):
+    """Estimate retention as a percentage of acetonitrile."""
+
     name = "chronologer"
     fields = ()
     metadata: ClassVar[dict[str, str]] = {"scale": "%ACN"}
@@ -39,13 +61,22 @@ class Chronologer(TorchCPU):
         (key[0], int(key[2:])) for key in rt.amino_acid_unimod_map
     }
 
-    def validate(self, p, row):
+    def validate(self, p: Peptide, row: dict[str, Any]) -> None:  # noqa: ARG002 - shared adapter signature
+        """Reject unsupported modifications, peptide lengths or acquisition settings."""
         p.validate(max_length=50, mods=self.mods, nterm={1, 737, 739}, require_cam=False)
         for i, mod in p.mods.items():
             if mod in {27, 28, 385} and (i or p.nterm):
-                raise ValueError("cyclization requires a free N-terminal residue")
+                msg = "cyclization requires a free N-terminal residue"
+                raise ValueError(msg)
 
-    def predict(self, infer, peptides, rows, ids):
+    def predict(
+        self,
+        infer: Callable[..., Any],
+        peptides: list[Peptide],
+        rows: list[dict[str, Any]],
+        ids: pa.Array[Any] | pa.ChunkedArray[Any],
+    ) -> pa.Table:
+        """Return the batch predictions in input order as an Arrow table."""
         x = np.zeros((len(rows), 52), dtype=np.int64)
         for j, p in enumerate(peptides):
             x[j, 0] = rt.n_terminal_mod_map[str(p.nterm or "")]
@@ -59,14 +90,17 @@ class Chronologer(TorchCPU):
             x[j, len(p.sequence) + 1] = 44
         values = infer(x).numpy().reshape(-1)
         if not np.isfinite(values).all():
-            raise ValueError("non-finite retention prediction")
-        return pa.table({"id": ids, "rt": values})
+            msg = "non-finite retention prediction"
+            raise ValueError(msg)
+        return pa.Table.from_pydict({"id": ids, "rt": values})
 
 
 _UNISPEC_BACKEND_LOCK = Lock()
 
 
 class UniSpec(TorchCPU):
+    """Compute instrument-specific fragment spectra with UniSpec."""
+
     peak_limit: int | None = 200
     intact_by = False
     name = "unispec"
@@ -82,10 +116,12 @@ class UniSpec(TorchCPU):
         "VELOS": range(2, 5),
     }
 
-    def __init__(self):
+    def __init__(self) -> None:
+        """Load the local ion dictionary and mass tables."""
         self.math = UniSpecMath()
 
-    def validate(self, p, row):
+    def validate(self, p: Peptide, row: dict[str, Any]) -> None:
+        """Reject unsupported modifications, peptide lengths or acquisition settings."""
         p.validate(max_length=40)
         check_nce(row["nce"])
         check_charge(row["charge"], 8)
@@ -93,10 +129,18 @@ class UniSpec(TorchCPU):
         if not isinstance(instrument, str) or row["charge"] not in self.allowed.get(
             instrument.upper(), ()
         ):
-            raise ValueError("unsupported instrument/charge for UniSpec")
+            msg = "unsupported instrument/charge for UniSpec"
+            raise ValueError(msg)
 
-    def predict(self, infer, peptides, rows, ids):
-        info = []
+    def predict(
+        self,
+        infer: Callable[..., Any],
+        peptides: list[Peptide],
+        rows: list[dict[str, Any]],
+        ids: pa.Array[Any] | pa.ChunkedArray[Any],
+    ) -> pa.Table:
+        """Return the batch predictions in input order as an Arrow table."""
+        info: list[tuple[str, list[tuple[int, int]], int, float, float]] = []
         for p, r in zip(peptides, rows, strict=True):
             mods = list(p.mods.items())
             z = r["charge"]
@@ -115,7 +159,8 @@ class UniSpec(TorchCPU):
             scores = infer(features)
         raw = scores.numpy().copy()
         if not np.isfinite(raw).all() or (raw.max(axis=1) <= 0).any():
-            raise ValueError("invalid UniSpec spectrum")
+            msg = "invalid UniSpec spectrum"
+            raise ValueError(msg)
         indices = None
         if self.intact_by and self.peak_limit is None:
             indices = [
@@ -139,7 +184,8 @@ def cubic_basis(
     """Cox-de Boor recurrence for all four cubic basis functions per precursor."""
     x = x[:, None]
     if np.any(np.diff(knots, axis=1) <= 0) or not np.isfinite(knots).all():
-        raise ValueError("expected strictly increasing finite Altimeter knots")
+        msg = "expected strictly increasing finite Altimeter knots"
+        raise ValueError(msg)
     b = ((knots[:, :-1] <= x) & (x < knots[:, 1:])).astype(np.float64)
     for degree in range(1, 4):
         alpha = (x - knots[:, :-degree]) / (knots[:, degree:] - knots[:, :-degree])
@@ -148,6 +194,8 @@ def cubic_basis(
 
 
 class AltimeterSplines(TorchCPU):
+    """Expose Altimeter coefficients and knots for retained fragments."""
+
     peak_limit: int | None = 200
     name = "altimeter"
     fields = ("charge",)
@@ -159,14 +207,18 @@ class AltimeterSplines(TorchCPU):
     }
     alphabet = "ARNDCQEGHILKMFPSTWYVX"
 
-    def __init__(self):
+    def __init__(self) -> None:
+        """Prepare the fragment dictionary and ion filters."""
         self.ions = FragmentFilter()
 
-    def validate(self, p, row):
+    def validate(self, p: Peptide, row: dict[str, Any]) -> None:
+        """Reject unsupported modifications, peptide lengths or acquisition settings."""
         p.validate(max_length=40)
         check_charge(row["charge"], 7)
 
-    def _fragments(self, infer, peptides, rows):
+    def _fragments(
+        self, infer: Callable[..., Any], peptides: list[Peptide], rows: list[dict[str, Any]]
+    ) -> tuple[NDArray[Any], NDArray[Any], NDArray[Any], NDArray[Any]]:
         features = np.zeros((len(rows), 23, 40), dtype=np.float32)
         charge = np.array([[row["charge"]] for row in rows], dtype=np.float32)
         for j, p in enumerate(peptides):
@@ -177,10 +229,11 @@ class AltimeterSplines(TorchCPU):
                 features[j, 21, i] = 0
                 # Koina clears the unmodified channel for either PTM.
                 # Only oxidized M has a separate positive channel.
-                features[j, 22, i] = int(mod == 35)
+                features[j, 22, i] = int(mod == OXIDATION)
         coefs, knots, auc = [v.numpy().copy() for v in infer(features, charge)]
         if not all(np.isfinite(v).all() for v in (coefs, knots, auc)):
-            raise ValueError("non-finite Altimeter output")
+            msg = "non-finite Altimeter output"
+            raise ValueError(msg)
         mz = np.full_like(auc, -1)
         for j, p in enumerate(peptides):
             invalid = self.ions.filter(
@@ -202,23 +255,32 @@ class AltimeterSplines(TorchCPU):
         index = np.arange(len(rows))[:, None]
         return order, mz[index, order], coefs.transpose(0, 2, 1)[index, order], knots
 
-    def predict(self, infer, peptides, rows, ids):
+    def predict(
+        self,
+        infer: Callable[..., Any],
+        peptides: list[Peptide],
+        rows: list[dict[str, Any]],
+        ids: pa.Array[Any] | pa.ChunkedArray[Any],
+    ) -> pa.Table:
+        """Return the batch predictions in input order as an Arrow table."""
         order, mz, coef, knots = self._fragments(infer, peptides, rows)
         valid = mz > 0
-        i = np.nonzero(valid)[0]
-        return pa.table(
+        i = np.asarray(np.nonzero(valid)[0], dtype=np.intp)
+        return pa.Table.from_pydict(
             {
                 "id": ids.take(i),
                 "fragment_index": order[valid].astype(np.int32),
                 "annotation": self.ions.ion_names[order[valid]],
                 "mz": mz[valid].astype(np.float64),
-                "coefficients": pa.FixedSizeListArray.from_arrays(coef[valid].ravel(), 4),
-                "knots": pa.FixedSizeListArray.from_arrays(knots[i].ravel(), 8),
+                "coefficients": _fixed_list(coef[valid], 4),
+                "knots": _fixed_list(knots[i], 8),
             }
         )
 
 
 class Altimeter(AltimeterSplines):
+    """Evaluate Altimeter fragment curves at a precursor-specific energy."""
+
     retain_splines = False
     fields = ("charge", "nce")
     metadata: ClassVar[dict[str, str]] = {
@@ -226,19 +288,27 @@ class Altimeter(AltimeterSplines):
         "immonium_mz": "independent composition per annotation",
     }
 
-    def validate(self, p, row):
+    def validate(self, p: Peptide, row: dict[str, Any]) -> None:
+        """Reject unsupported modifications, peptide lengths or acquisition settings."""
         super().validate(p, row)
         check_nce(row["nce"], 6, 55)
 
-    def predict(self, infer, peptides, rows, ids):
+    def predict(
+        self,
+        infer: Callable[..., Any],
+        peptides: list[Peptide],
+        rows: list[dict[str, Any]],
+        ids: pa.Array[Any] | pa.ChunkedArray[Any],
+    ) -> pa.Table:
+        """Return the batch predictions in input order as an Arrow table."""
         order, mz, coef, knots = self._fragments(infer, peptides, rows)
         basis = cubic_basis(knots, np.array([r["nce"] for r in rows], dtype=np.float64))
-        y = np.einsum("ijk,ik->ij", coef, basis)
+        y = np.asarray(np.einsum("ijk,ik->ij", coef, basis), dtype=np.float64)
         valid = mz > 0
         peaks = spectrum(ids, rows, self.ions.ion_names[order], mz, np.maximum(y, 0), valid)
         if self.retain_splines:
-            i = np.nonzero(valid)[0]
-            peaks = peaks.append_column(
-                "coefficients", pa.FixedSizeListArray.from_arrays(coef[valid].ravel(), 4)
-            ).append_column("knots", pa.FixedSizeListArray.from_arrays(knots[i].ravel(), 8))
+            i = np.asarray(np.nonzero(valid)[0], dtype=np.intp)
+            peaks = peaks.append_column("coefficients", _fixed_list(coef[valid], 4)).append_column(
+                "knots", _fixed_list(knots[i], 8)
+            )
         return peaks

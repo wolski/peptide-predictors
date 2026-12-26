@@ -1,0 +1,7 @@
+# Changelog
+
+## Unreleased
+
+- Document the shared FASTA workflow and separate MuMDIA and Pioneer.jl integrations. Publish the guides on GitHub Pages.
+- Run the FGCZ Python quality checks across the package. Add synthetic tests for model adapters and native export contracts, a Python compatibility matrix and scheduled dependency audits.
+- Require PyArrow 20 or later. Earlier versions can fail when filtering arrays and writing the DIA-NN provenance metadata.

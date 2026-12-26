@@ -89,7 +89,7 @@ docker run "${run[@]}" --entrypoint python "$id" \
 
 ## Repeat the three-species run
 
-Point `fasta` at the ProteoBench mixed human, yeast and E. coli FASTA. [The benchmark](../benchmarks/linux/hye.py) ships in the image. It verifies the input SHA-256, runs `protein-fasta precursors --profile hye`, checks the producer manifest and groups the 900,193 precursors into 48 deterministic shards by form ID. It runs the installed prediction CLI once per shard and verifies the output tables, manifests and hashes. The wall time includes CLI startup, model loading, prediction, filtering, Parquet export and verification. FASTA preparation is timed separately. The resource limits below match the two test servers. Lower the worker count and adjust the limits for smaller hosts.
+Point `fasta` at the ProteoBench mixed human, yeast and E. coli FASTA. [The benchmark](https://github.com/wolski/peptide-predictors/blob/main/benchmarks/linux/hye.py) ships in the image. It verifies the input SHA-256, runs `protein-fasta precursors --profile hye`, checks the producer manifest and groups the 900,193 precursors into 48 deterministic shards by form ID. It runs the installed prediction CLI once per shard and verifies the output tables, manifests and hashes. The wall time includes CLI startup, model loading, prediction, filtering, Parquet export and verification. FASTA preparation is timed separately. The resource limits below match the two test servers. Lower the worker count and adjust the limits for smaller hosts.
 
 ```bash
 fasta="$PWD/ProteoBenchFASTA_MixedSpecies_HYE.fasta"
@@ -100,7 +100,7 @@ docker run "${options[@]}" --cpus=24 --memory=145g \
   --entrypoint python "$id" /opt/benchmarks/hye.py --fasta /opt/hye.fasta
 ```
 
-Copy each completed run to the same host under `$work/amd64` and `$work/arm64` respectively. The [comparison](../benchmarks/linux/compare.py) requires identical FASTA and precursor file hashes, settings and revision. It checks output hashes and matches retained fragments on precursor ID and annotation so that a different peak order does not affect the result. Counts of unmatched rows accompany the numerical differences on common rows.
+Copy each completed run to the same host under `$work/amd64` and `$work/arm64` respectively. The [comparison](https://github.com/wolski/peptide-predictors/blob/main/benchmarks/linux/compare.py) requires identical FASTA and precursor file hashes, settings and revision. It checks output hashes and matches retained fragments on precursor ID and annotation so that a different peak order does not affect the result. Counts of unmatched rows accompany the numerical differences on common rows.
 
 ```bash
 docker run "${options[@]}" -v "$work:/work:ro" \
@@ -109,7 +109,7 @@ docker run "${options[@]}" -v "$work:/work:ro" \
 
 ## Benchmark collision energy on the frozen HYE input
 
-Use the [energy benchmark](../benchmarks/linux/energy_benchmark.py) with the 48 archived HYE shards in `precursors/` and their `metadata/precursors.sha256` file. Set `hye` to the parent of these directories and supply the complete model pack. The command creates a new output directory and runs on the local CPU with networking disabled.
+Use the [energy benchmark](https://github.com/wolski/peptide-predictors/blob/main/benchmarks/linux/energy_benchmark.py) with the 48 archived HYE shards in `precursors/` and their `metadata/precursors.sha256` file. Set `hye` to the parent of these directories and supply the complete model pack. The command creates a new output directory and runs on the local CPU with networking disabled.
 
 ```bash
 docker run "${options[@]}" --cpus=24 --memory=96g -e POLARS_MAX_THREADS=1 -e RAYON_NUM_THREADS=1 \

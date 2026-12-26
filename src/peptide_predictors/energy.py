@@ -5,18 +5,26 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Sequence
 from functools import lru_cache
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 import numpy as np
 import pyarrow as pa
 import pyarrow.compute as pc
-from numpy.typing import ArrayLike, NDArray
 
-from .config import CollisionEnergy
 from .core import Peptide, check_nce
 from .torch_models import Altimeter, UniSpec, cubic_basis
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
+
+    from numpy.typing import ArrayLike, NDArray
+
+    from .config import CollisionEnergy
+
+
+_MAX_CONDITION = 1e6
+_MATRIX_DIMENSIONS = 2
 
 
 def _basis(knots: NDArray[Any], energies: ArrayLike) -> NDArray[np.float64]:
@@ -29,14 +37,16 @@ NATIVE_KNOTS = np.array([6, 13, 21.974304, 25.269434, 33.012802, 39.290993, 48, 
 class SplineFit:
     """Precompute the least-squares projections for a shared cubic basis."""
 
-    def __init__(self, grid: tuple[float, ...]):
+    def __init__(self, grid: tuple[float, ...]) -> None:
+        """Precompute the cubic design and its nonnegative fit projections."""
         self.grid = tuple(grid)
         # Use the pinned Altimeter knot spacing, affinely scaled for other grids.
         native = NATIVE_KNOTS
         self.knots = (grid[0] + (native - 20) * (grid[-1] - grid[0]) / 21).astype(np.float32)
         self.design = _basis(self.knots, grid)
-        if not np.isfinite(self.design).all() or np.linalg.cond(self.design) > 1e6:
-            raise ValueError("energy grid cannot resolve four independent spline coefficients")
+        if not np.isfinite(self.design).all() or np.linalg.cond(self.design) > _MAX_CONDITION:
+            msg = "energy grid cannot resolve four independent spline coefficients"
+            raise ValueError(msg)
         # A nonnegative least-squares optimum is the unrestricted projection
         # or lies on a face of the positive orthant. Only four coefficients.
         self.projections: list[tuple[NDArray[np.intp], NDArray[np.float64]]] = []
@@ -47,8 +57,14 @@ class SplineFit:
     def fit(self, observations: ArrayLike) -> NDArray[np.float32]:
         """Return one set of nonnegative coefficients per fragment (rows by NCE)."""
         y = np.asarray(observations, dtype=np.float64)
-        if y.ndim != 2 or y.shape[1] != len(self.grid) or not np.isfinite(y).all() or (y < 0).any():
-            raise ValueError("expected finite nonnegative intensities for the entire energy grid")
+        if (
+            y.ndim != _MATRIX_DIMENSIONS
+            or y.shape[1] != len(self.grid)
+            or not np.isfinite(y).all()
+            or (y < 0).any()
+        ):
+            msg = "expected finite nonnegative intensities for the entire energy grid"
+            raise ValueError(msg)
         result = y @ self.projections[0][1].T
         bad = np.flatnonzero((result < 0).any(axis=1))
         if len(bad):
@@ -70,6 +86,7 @@ class SplineFit:
 
 @lru_cache(maxsize=16)
 def fitter(grid: tuple[float, ...]) -> SplineFit:
+    """Reuse the design matrix for repeated fits on the same energy grid."""
     return SplineFit(grid)
 
 
@@ -81,15 +98,17 @@ def evaluate_intensity(peaks: pa.Table, nce: float) -> NDArray[Any]:
     """Evaluate saved peaks in native units. A fixed library returns its one intensity."""
     check_nce(nce)
     if "coefficients" not in peaks.column_names:
-        return cast(NDArray[Any], peaks["intensity"].to_numpy())
+        return cast("NDArray[Any]", peaks["intensity"].to_numpy())
     info = json.loads((peaks.schema.metadata or {}).get(b"collision_energy", b"{}"))
     if info.get("kind") == "fitted" and not info["grid"][0] <= nce <= info["grid"][-1]:
-        raise ValueError("NCE outside fitted range")
+        msg = "NCE outside fitted range"
+        raise ValueError(msg)
     if not len(peaks):
         return np.empty(0, dtype=np.float32)
     knots = _matrix(peaks, "knots", 8)
     if not (knots == knots[0]).all() or not knots[0, 0] < nce < knots[0, -1]:
-        raise ValueError("expected shared knots covering requested NCE")
+        msg = "expected shared knots covering requested NCE"
+        raise ValueError(msg)
     return np.maximum(_matrix(peaks, "coefficients", 4) @ _basis(knots[0], [nce])[0], 0)
 
 
@@ -130,10 +149,12 @@ def align(reference: pa.Table, other: pa.Table) -> pa.Table:
         or len(set(order)) != len(other)
         or -1 in order
     ):
-        raise ValueError("fragment identities changed across energies")
+        msg = "fragment identities changed across energies"
+        raise ValueError(msg)
     aligned = other.take(order)
     if not aligned.select(fields).equals(reference.select(fields)):
-        raise ValueError("fragment masses changed across energies")
+        msg = "fragment masses changed across energies"
+        raise ValueError(msg)
     return aligned
 
 
@@ -142,6 +163,8 @@ def _replace(table: pa.Table, name: str, array: pa.Array[Any]) -> pa.Table:
 
 
 class Fixed:
+    """Evaluate a spectrum once at the requested energy."""
+
     kind = "fixed"
 
     def predict(
@@ -152,17 +175,23 @@ class Fixed:
         rows: Sequence[dict[str, Any]],
         ids: pa.ChunkedArray[Any],
     ) -> pa.Table:
+        """Pass the requested energy directly to the adapter."""
         return adapter.predict(infer, peptides, rows, ids)
 
 
 class Native(Fixed):
+    """Retain coefficients predicted by the native model."""
+
     kind = "native"
 
 
 class Fitted:
+    """Fit fragment curves to spectra sampled on an energy grid."""
+
     kind = "fitted"
 
-    def __init__(self, grid: tuple[float, ...]):
+    def __init__(self, grid: tuple[float, ...]) -> None:
+        """Select a reusable fitter for the requested energy grid."""
         self.fit = fitter(grid)
 
     def predict(
@@ -173,6 +202,7 @@ class Fitted:
         rows: Sequence[dict[str, Any]],
         ids: pa.ChunkedArray[Any],
     ) -> pa.Table:
+        """Align peaks across energies and fit nonnegative coefficients per fragment."""
         first: pa.Table | None = None
         values: list[NDArray[Any]] = []
         for nce in self.fit.grid:
@@ -182,7 +212,8 @@ class Fitted:
             if first is None:
                 first = peaks
             values.append(np.asarray(align(first, peaks)["intensity"].to_numpy(), dtype=np.float32))
-        assert first is not None
+        # SplineFit requires at least four independent observations.
+        first = cast("pa.Table", first)
         coef = self.fit.fit(np.column_stack(values))
         ref = np.asarray([r["nce"] for r in rows])
         positions = np.asarray(pc.index_in(first["id"], value_set=ids).to_numpy(), dtype=np.intp)
@@ -198,7 +229,8 @@ class EnergyPredictor:
 
     def __init__(
         self, adapter: Any, settings: CollisionEnergy, *, pioneer: bool = False, raw: bool = False
-    ):
+    ) -> None:
+        """Select fixed, native or fitted intensities for the MS2 adapter."""
         self.adapter = adapter
         self.name = adapter.name
         self.open = adapter.open
@@ -225,12 +257,14 @@ class EnergyPredictor:
         self.metadata = {**adapter.metadata, "collision_energy": json.dumps(self.info)}
 
     def validate(self, peptide: Peptide, row: dict[str, Any]) -> None:
+        """Reject unsupported modifications, peptide lengths or acquisition settings."""
         if self.raw and "nce" in self.adapter.fields:
             row["nce"] = self.settings.reference_nce or 30.0
         self.adapter.validate(peptide, row)
         grid = self.settings.energies
         if self.strategy.kind == "fitted" and not grid[0] <= row["nce"] <= grid[-1]:
-            raise ValueError("reference NCE outside fitted range")
+            msg = "reference NCE outside fitted range"
+            raise ValueError(msg)
 
     def predict(
         self,
@@ -239,6 +273,7 @@ class EnergyPredictor:
         rows: Sequence[dict[str, Any]],
         ids: pa.ChunkedArray[Any],
     ) -> pa.Table:
+        """Return the batch predictions in input order as an Arrow table."""
         peaks = self.strategy.predict(self.adapter, infer, peptides, rows, ids)
         if self.ranking == "area":
             grid = self.settings.energies

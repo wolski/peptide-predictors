@@ -4,23 +4,30 @@ from __future__ import annotations
 
 import json
 from abc import ABC, abstractmethod
-from collections.abc import Iterable
-from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import polars as pl
 import pyarrow.parquet as pq
 
-from .config import PredictionConfig
 from .core import Peptide
 from .library_fields import proteins
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable
+    from pathlib import Path
+
+    from .config import PredictionConfig
+
+
+PAIR_SIZE = 2
 
 
 def permute(text: str, order: list[int]) -> str:
     """Move localized modifications with their residue and keep the N-terminal group."""
     p = Peptide.parse(text)
     if sorted(order) != list(range(len(p.sequence))) or order[-1] != len(order) - 1:
-        raise ValueError(f"invalid decoy permutation for {text}")
+        msg = f"invalid decoy permutation for {text}"
+        raise ValueError(msg)
     return (f"[UNIMOD:{p.nterm}]-" if p.nterm else "") + "".join(
         p.sequence[i] + (f"[UNIMOD:{p.mods[i]}]" if i in p.mods else "") for i in order
     )
@@ -36,7 +43,8 @@ def paired_inputs(targets: pl.DataFrame, permutations: dict[str, list[int]]) -> 
     mapping = forms.select("form_id").with_columns(pl.Series("partner", decoys, dtype=pl.String))
     kept = targets.join(mapping.drop_nulls(), on="form_id", validate="m:1", maintain_order="left")
     if kept.is_empty():
-        raise ValueError("no non-colliding target/decoy pairs")
+        msg = "no non-colliding target/decoy pairs"
+        raise ValueError(msg)
     # Only the chemical identity, charge and mass are passed to the predictor.
     # Both members refer to the target form for protein origin lookup.
     fields = ["form_id", "charge", "precursor_mz"]
@@ -55,7 +63,7 @@ def complete_pairs(ions: pl.DataFrame) -> pl.DataFrame:
     # The producer recomputes the ion mass in sequence order. A permutation can
     # differ by a rounding bit. Preserve the target's value before sorting.
     return (
-        ions.filter(pl.len().over("pair") == 2)
+        ions.filter(pl.len().over("pair") == PAIR_SIZE)
         .sort("id")
         .with_columns(pl.col("precursor_mz").first().over("pair"))
         .sort("precursor_mz", "pair", "decoy")
@@ -68,8 +76,10 @@ class PairedWriter(ABC):
     retain_splines = False
 
     def configure(self, cfg: PredictionConfig) -> None:
+        """Check fragment settings and apply the native writer defaults."""
         if set(cfg.fragments.ion_types or []) - {"b", "y"} or cfg.fragments.neutral_losses:
-            raise ValueError("native libraries require intact b/y ions")
+            msg = "native libraries require intact b/y ions"
+            raise ValueError(msg)
         cfg.fragments.ion_types = cfg.fragments.ion_types or ["b", "y"]
         cfg.fragments.neutral_losses = []
 
@@ -78,13 +88,15 @@ class PairedWriter(ABC):
         """Return a zero-based order for every base sequence admitting a decoy."""
 
     def partners(self, targets: pl.DataFrame, stage: Path) -> pl.DataFrame:
+        """Create decoy rows and reject target or decoy collisions under I/L equivalence."""
         sequences = targets["sequence"].unique(maintain_order=True).to_list()
         orders = self.permutations(sequences, stage)
         taken = {s.replace("I", "L") for s in sequences}
         for seq, order in orders.items():
             key = "".join(seq[i] for i in order).replace("I", "L")
             if key in taken:
-                raise ValueError(f"colliding decoy for {seq}")
+                msg = f"colliding decoy for {seq}"
+                raise ValueError(msg)
             taken.add(key)
         return (
             paired_inputs(targets, orders)
@@ -126,7 +138,8 @@ class PairedWriter(ABC):
             writer = None
             for peaks in batches:
                 if (peaks["Fragment.Loss.Type"] != "noloss").any():
-                    raise ValueError("native libraries require intact b/y ions")
+                    msg = "native libraries require intact b/y ions"
+                    raise ValueError(msg)
                 table = peaks.select(fields).to_arrow()
                 if writer is None:
                     writer = stack.enter_context(
@@ -134,12 +147,14 @@ class PairedWriter(ABC):
                     )
                 writer.write_table(table)
             if writer is None:
-                raise ValueError("no fragments after filtering")
+                msg = "no fragments after filtering"
+                raise ValueError(msg)
         peaks = pl.scan_parquet(selected, glob=False)
         sizes = peaks.group_by("id").len(name="n_fragments").collect()
         ions = complete_pairs(projected.join(sizes, on="id", validate="1:1"))
         if not ions.height:
-            raise ValueError("no complete pairs after prediction filtering")
+            msg = "no complete pairs after prediction filtering"
+            raise ValueError(msg)
         ions = ions.join(
             proteins(dataset).collect(),
             on="form_id",
@@ -148,7 +163,8 @@ class PairedWriter(ABC):
             maintain_order="left",
         ).with_row_index("candidate_id")
         if ions["Protein.Ids"].null_count():
-            raise ValueError("missing protein origin")
+            msg = "missing protein origin"
+            raise ValueError(msg)
         peaks = peaks.join(
             ions.lazy().select(
                 "id", "candidate_id", pl.col("sequence").str.len_chars().alias("length")
@@ -161,7 +177,8 @@ class PairedWriter(ABC):
             .collect()
             .item()
         ):
-            raise ValueError("fragment ordinal outside peptide")
+            msg = "fragment ordinal outside peptide"
+            raise ValueError(msg)
         provenance.update(
             targets=ions.height // 2,
             decoys=ions.height // 2,
@@ -181,4 +198,5 @@ class PairedWriter(ABC):
         peaks: pl.LazyFrame,
         target: Path,
         provenance: dict[str, Any],
-    ) -> None: ...
+    ) -> None:
+        """Serialize the selected paired precursors and their sorted fragments."""

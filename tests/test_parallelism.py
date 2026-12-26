@@ -1,10 +1,14 @@
 """Offline CPU allocation and runtime switching, with no model downloads or imports."""
 
+from __future__ import annotations
+
 import os
 import sys
 from contextlib import nullcontext
 from io import BytesIO
 from types import SimpleNamespace
+from typing import TYPE_CHECKING, Any
+from unittest.mock import Mock
 
 import numpy as np
 import pyarrow as pa
@@ -13,23 +17,28 @@ import pytest
 from peptide_predictors import _adapter, core, model_runtime, parallelism
 from peptide_predictors.registry import MODELS
 
+if TYPE_CHECKING:
+    from collections.abc import Callable, Generator
+    from pathlib import Path
 
-def test_registry_profiles():
+    from peptide_predictors.core import Peptide
+
+
+def test_registry_profiles() -> None:
     caps = {"darwin-arm64": 7, "linux-x86_64": 32, "linux-arm64": 96}
     for spec in MODELS.values():
         assert set(spec["tasks"]) == spec["recommended_threads"].keys()
         for counts in spec["recommended_threads"].values():
             assert counts.keys() == caps.keys()
             for host, count in counts.items():
-                assert type(count) is int and 1 <= count <= min(
-                    caps[host], spec.get("max_threads", caps[host])
-                )
+                assert type(count) is int
+                assert 1 <= count <= min(caps[host], spec.get("max_threads", caps[host]))
 
 
 @pytest.mark.parametrize(
     ("cores", "budget"), [(1, 1), (2, 1), (3, 1), (8, 4), (14, 7), (64, 32), (192, 96)]
 )
-def test_half_core_cap(monkeypatch, cores, budget):
+def test_half_core_cap(monkeypatch: pytest.MonkeyPatch, cores: int, budget: int) -> None:
     monkeypatch.setattr(parallelism, "_cores", lambda: cores)
     monkeypatch.setattr(parallelism, "profile", lambda: "linux-x86_64")
     tasks = {"rt": "alphapeptdeep", "im": "alphapeptdeep", "ms2": "prosit-2026-metamorpheus"}
@@ -39,7 +48,7 @@ def test_half_core_cap(monkeypatch, cores, budget):
     assert parallelism.thread_counts({"ms2": "ms2pip-hcd2021"}, 999) == {"ms2": min(32, budget)}
 
 
-def test_unknown_host_and_arm(monkeypatch):
+def test_unknown_host_and_arm(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(parallelism, "_cores", lambda: 192)
     monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.setattr(parallelism.platform, "machine", lambda: "aarch64")
@@ -48,7 +57,7 @@ def test_unknown_host_and_arm(monkeypatch):
     assert parallelism.thread_counts({"rt": "deeplc"}, None) == {"rt": 1}
 
 
-def test_cgroup_bandwidth(tmp_path):
+def test_cgroup_bandwidth(tmp_path: Path) -> None:
     group = tmp_path / "membership"
     assert parallelism._quota(tmp_path / "missing", group) is None
     assert parallelism._quota(tmp_path, group) is None
@@ -70,7 +79,7 @@ def test_cgroup_bandwidth(tmp_path):
     assert parallelism._quota(tmp_path, group) == 1
 
 
-def test_smt_and_affinity(tmp_path):
+def test_smt_and_affinity(tmp_path: Path) -> None:
     for cpu in range(8):
         path = tmp_path / f"cpu{cpu}" / "topology"
         path.mkdir(parents=True)
@@ -80,25 +89,32 @@ def test_smt_and_affinity(tmp_path):
     assert parallelism._physical_cores(tmp_path, {2, 17}) == 2
 
 
-def test_restore_after_error(monkeypatch):
+def test_restore_after_error(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("OMP_NUM_THREADS", "16")
     monkeypatch.delenv("TF_NUM_INTEROP_THREADS", raising=False)
     old = dict(os.environ)
     counts = [8]
     torch = SimpleNamespace(get_num_threads=lambda: counts[-1], set_num_threads=counts.append)
     monkeypatch.setitem(sys.modules, "torch", torch)
-    with pytest.raises(ValueError, match="stop"), parallelism.thread_scope(3):
-        assert counts[-1] == 3
-        assert os.environ["TF_NUM_INTEROP_THREADS"] == "1"
-        assert os.environ["TF_NUM_INTRAOP_THREADS"] == "3"
-        with parallelism.thread_scope(1):
-            assert counts[-1] == 1
-        assert counts[-1] == 3
-        raise ValueError("stop")
-    assert old == dict(os.environ) and counts == [8, 3, 1, 3, 8]
+
+    def fail_inside_scope() -> None:
+        with parallelism.thread_scope(3):
+            assert counts[-1] == 3
+            assert os.environ["TF_NUM_INTEROP_THREADS"] == "1"
+            assert os.environ["TF_NUM_INTRAOP_THREADS"] == "3"
+            with parallelism.thread_scope(1):
+                assert counts[-1] == 1
+            assert counts[-1] == 3
+            msg = "stop"
+            raise ValueError(msg)
+
+    with pytest.raises(ValueError, match="stop"):
+        fail_inside_scope()
+    assert old == dict(os.environ)
+    assert counts == [8, 3, 1, 3, 8]
 
 
-def test_incompatible_tensorflow_pool(monkeypatch):
+def test_incompatible_tensorflow_pool(monkeypatch: pytest.MonkeyPatch) -> None:
     config = SimpleNamespace(
         get_intra_op_parallelism_threads=lambda: 4, get_inter_op_parallelism_threads=lambda: 1
     )
@@ -106,14 +122,14 @@ def test_incompatible_tensorflow_pool(monkeypatch):
         sys.modules, "tensorflow", SimpleNamespace(config=SimpleNamespace(threading=config))
     )
     model = _adapter("ms2", "prosit-2025-40ptm")
-    monkeypatch.setattr(model, "network", lambda path: nullcontext("main"))
-    monkeypatch.setattr(model_runtime, "isolated", lambda name, path: nullcontext("isolated"))
+    monkeypatch.setattr(model, "network", Mock(return_value=nullcontext("main")))
+    monkeypatch.setattr(model_runtime, "isolated", Mock(return_value=nullcontext("isolated")))
     for n, expected in [(4, "main"), (1, "isolated"), (4, "main")]:
         with parallelism.thread_scope(n), model.open(None) as infer:
             assert infer == expected
 
 
-def test_tensor_stream():
+def test_tensor_stream() -> None:
     stream = BytesIO()
     features = {
         "a": np.arange(6000, dtype=np.int64).reshape(100, 60),
@@ -123,11 +139,12 @@ def test_tensor_stream():
     model_runtime.send_arrays(stream, values=features["a"][:, ::3])
     stream.seek(0)
     result = model_runtime.receive_arrays(stream)
+    assert result is not None
     for name, v in features.items():
         np.testing.assert_array_equal(result[name], v, strict=True)
-    np.testing.assert_array_equal(
-        model_runtime.receive_arrays(stream)["values"], features["a"][:, ::3]
-    )
+    second = model_runtime.receive_arrays(stream)
+    assert second is not None
+    np.testing.assert_array_equal(second["values"], features["a"][:, ::3])
     assert model_runtime.receive_arrays(stream) is None
 
 
@@ -142,14 +159,20 @@ def test_tensor_stream():
         ("altimeter", "ms2", 6),
     ],
 )
-def test_raw_api_scope(monkeypatch, model, task, count):
+def test_raw_api_scope(monkeypatch: pytest.MonkeyPatch, model: str, task: str, count: int) -> None:
     monkeypatch.setattr(parallelism, "profile", lambda: "darwin-arm64")
     monkeypatch.setattr(parallelism, "_cores", lambda: 14)
     a = _adapter(task, model)
-    monkeypatch.setattr(core, "verify", lambda *_: (None, {}))
-    monkeypatch.setattr(a, "open", lambda _: nullcontext(int(os.environ["OMP_NUM_THREADS"])))
+    monkeypatch.setattr(core, "verify", Mock(return_value=(None, {})))
 
-    def batch(infer, peptides, rows, ids):
+    def opened(path: Any) -> Any:
+        return nullcontext(int(os.environ["OMP_NUM_THREADS"]))
+
+    monkeypatch.setattr(a, "open", opened)
+
+    def batch(
+        infer: Callable[..., Any], peptides: list[Peptide], rows: list[dict[str, Any]], ids: Any
+    ) -> pa.Table:
         assert infer == count
         return pa.table({"id": ids})
 
@@ -168,7 +191,7 @@ def test_raw_api_scope(monkeypatch, model, task, count):
     assert int(result.schema.metadata[b"threads"]) == count
 
 
-def test_first_import_resets_thread_count(monkeypatch):
+def test_first_import_resets_thread_count(monkeypatch: pytest.MonkeyPatch) -> None:
     from contextlib import contextmanager
 
     current = [8]
@@ -182,32 +205,34 @@ def test_first_import_resets_thread_count(monkeypatch):
     adapter = _adapter("rt", "alphapeptdeep")
 
     @contextmanager
-    def load(path):
+    def load(path: Path) -> Generator[Any]:
         current.append(2)
         yield None
 
-    def batch(infer, peptides, rows, ids):
+    def batch(
+        infer: Callable[..., Any], peptides: list[Peptide], rows: list[dict[str, Any]], ids: Any
+    ) -> pa.Table:
         assert current[-1] == 1
         return pa.table({"id": ids})
 
     monkeypatch.setattr(adapter, "open", load)
     monkeypatch.setattr(adapter, "predict", batch)
-    monkeypatch.setattr(core, "verify", lambda *_: (None, {}))
+    monkeypatch.setattr(core, "verify", Mock(return_value=(None, {})))
     table = pa.table({"id": [0], "peptidoform": ["PEPTIDE"]})
     core.run(table, adapter, None, 128, task="rt")
     assert current[-1] == 8
 
 
-def test_worker_reuses_process(monkeypatch):
+def test_worker_reuses_process(monkeypatch: pytest.MonkeyPatch) -> None:
     from peptide_predictors import model_runtime
 
     requests, replies = BytesIO(), BytesIO()
     for value in (1, 2):
         model_runtime.send_arrays(replies, values=np.array([value]))
     replies.seek(0)
-    calls = []
+    calls: list[Any] = []
 
-    def open_process(command, **pipes):
+    def open_process(command: Any, **pipes: Any) -> Any:
         calls.append(command)
         return nullcontext(SimpleNamespace(stdin=requests, stdout=replies, wait=lambda: 0))
 
@@ -215,4 +240,22 @@ def test_worker_reuses_process(monkeypatch):
     with model_runtime.isolated("ms2pip-hcd2021", "path") as infer:
         for i in (1, 2):
             assert infer(tensor=np.array([i])).item() == i
-    assert len(calls) == 1 and requests.closed
+    assert len(calls) == 1
+    assert requests.closed
+
+
+@pytest.mark.parametrize(("platform", "expect"), [("darwin", 5), ("linux", 3), ("unknown", 8)])
+def test_cpu_limits(monkeypatch: pytest.MonkeyPatch, platform: str, expect: Any) -> None:
+    monkeypatch.setattr(sys, "platform", platform)
+    monkeypatch.setattr(os, "cpu_count", lambda: 8)
+    monkeypatch.setattr(os, "sched_getaffinity", Mock(return_value={1, 2, 3, 4}), raising=False)
+    monkeypatch.setattr(parallelism, "_quota", Mock(return_value=3))
+    monkeypatch.setattr(parallelism, "_physical_cores", Mock(return_value=4))
+    monkeypatch.setattr(parallelism.subprocess, "check_output", Mock(return_value=b"5"))
+    assert parallelism._cores() == expect
+
+
+def test_parent_escape_is_ignored(tmp_path: Path) -> None:
+    group = tmp_path / "cgroup"
+    group.write_text("0::/../unrelated")
+    assert parallelism._quota(tmp_path, group) is None

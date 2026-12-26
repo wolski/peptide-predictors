@@ -1,22 +1,31 @@
-# Adapted for direct calls from wilhelm-lab/koina, commit d17616997e45f6684a41a898c598e85d06130397. Apache 2.0.
+# Adapted for direct calls from wilhelm-lab/koina
+# Commit d17616997e45f6684a41a898c598e85d06130397. Apache 2.0.
 # Removed Triton plumbing and pointed data paths to staged local copies.
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Any
+
 import numpy as np
+
+if TYPE_CHECKING:
+    from numpy.typing import NDArray
 
 SEQ_LEN = 30  # Sequence length for prosit
 VEC_LENGTH = 174
 
 
-def create_masking(charges_array, sequences_lengths):
-    """
-    assume reshaped output of prosit, shape sould be (num_seq, 174)
+def create_masking(
+    charges_array: NDArray[Any], sequences_lengths: list[int] | NDArray[Any]
+) -> NDArray[Any]:
+    """Assume reshaped output of prosit, shape sould be (num_seq, 174)
     set filtered output where not allowed positions are set to -1
     prosit output has the form:
     y1+1 y1+2 y1+3 b1+1 b1+2 b1+3 y2+1     y2+2 y2+3     b2+1     b2+2 b2+3
     if charge >= 3: all allowed
     if charge == 2: all +3 invalid
-    if charge == 1: all +2 & +3 invalid
+    if charge == 1: all +2 & +3 invalid.
     """
-
     assert len(charges_array) == len(sequences_lengths)
 
     mask = np.ones(shape=(len(charges_array), VEC_LENGTH), dtype=np.float16)
@@ -44,8 +53,7 @@ def create_masking(charges_array, sequences_lengths):
     return mask
 
 
-def apply_masking(peaks, mask):
+def apply_masking(peaks: NDArray[Any], mask: NDArray[Any]) -> NDArray[Any]:
     peaks[peaks < 0] = np.finfo(np.float32).eps
     out = np.multiply(peaks, mask)
-    out = (out.T / np.nanmax(out, axis=1)).T
-    return out
+    return (out.T / np.nanmax(out, axis=1)).T

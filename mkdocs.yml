@@ -1,10 +1,39 @@
-site_name: Peptide predictors
-docs_dir: docs/guide
+site_name: Peptide Predictors
+site_url: https://wolski.github.io/peptide-predictors/
+repo_url: https://github.com/wolski/peptide-predictors
+repo_name: wolski/peptide-predictors
+site_description: Build spectral libraries offline for MuMDIA and Pioneer.jl with an additional DIA-NN export.
+docs_dir: docs
+site_dir: public
+exclude_docs: |
+  AGENTS.md
+  CLAUDE.md
+  GEMINI.md
+
 theme:
   name: material
   font: false
-plugins: []
+  features:
+    - content.code.copy
+    - navigation.top
+
 nav:
-  - Local prediction settings: index.md
-  - Sampling collision energies: sampling.md
-  - CPU thread selection: threads.md
+  - Home: index.md
+  - Getting started: getting-started.md
+  - MuMDIA integration: mumdia.md
+  - Pioneer.jl integration: pioneer.md
+  - Configuration and exports: guide/index.md
+  - Prediction reference:
+      - Python and CLI: api.md
+      - Model weights and verification: models.md
+      - Sampling collision energies: guide/sampling.md
+      - CPU thread selection: guide/threads.md
+  - Linux CPU image: docker.md
+  - Development: development.md
+
+markdown_extensions:
+  - admonition
+  - pymdownx.highlight
+  - pymdownx.superfences
+  - toc:
+      permalink: true

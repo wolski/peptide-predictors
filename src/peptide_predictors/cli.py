@@ -84,11 +84,14 @@ def models(
 ) -> None:
     """List, verify or explicitly download models. Use --source for an offline pack."""
     if action == "download" and not (names or all):
-        raise ValueError("download requires model names or --all")
+        msg = "download requires model names or --all"
+        raise ValueError(msg)
     if names and all:
-        raise ValueError("choose model names or --all")
+        msg = "choose model names or --all"
+        raise ValueError(msg)
     if source is not None and action != "download":
-        raise ValueError("--source is only valid with download")
+        msg = "--source is only valid with download"
+        raise ValueError(msg)
     if invalid := set(names) - MODELS.keys():
         raise ValueError("unknown model: " + ", ".join(sorted(invalid)))
     failures: list[str] = []
@@ -132,7 +135,8 @@ def _single(
     calibration: Path | None = None,
 ) -> None:
     if output.exists():
-        raise FileExistsError(f"output already exists: {output}")
+        msg = f"output already exists: {output}"
+        raise FileExistsError(msg)
     reference = pq.ParquetFile(calibration).read() if calibration else None
     adapter = _adapter(task, model, reference)
     result = core.run(pq.ParquetFile(source).read(), adapter, model_dir, batch_size, task=task)

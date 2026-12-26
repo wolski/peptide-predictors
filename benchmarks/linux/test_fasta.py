@@ -92,7 +92,8 @@ def test_offline_spectral_library(tmp_path):
     lib = pq.read_table(out)
     assert lib.schema.equals(SCHEMA)
     assert json.loads(lib.schema.metadata[b"peptide-predictors"])["models"] == report["models"]
-    assert report["precursors"] == 3 and report["fragments"] == len(lib)
+    assert report["precursors"] == 3
+    assert report["fragments"] == len(lib)
     assert set(lib["Precursor.Id"].to_pylist()) == {
         "AAAAC(UniMod:4)LDK2",
         "WGDIEFPPPFGR2",
@@ -119,7 +120,8 @@ def test_offline_spectral_library(tmp_path):
 def _native(tmp_path, dialect, settings=None):
     fasta = tmp_path / "proteins.fasta"
     fasta.write_text(
-        ">sp|P1|ONE_HUMAN test GN=ONE\nAAAACLDKWGDIEFPPPFGR\n>sp|P2|TWO_YEAST test GN=TWO\nAAAACLDK\n"
+        ">sp|P1|ONE_HUMAN test GN=ONE\nAAAACLDKWGDIEFPPPFGR\n"
+        ">sp|P2|TWO_YEAST test GN=TWO\nAAAACLDK\n"
     )
     directory = tmp_path / ("native.poin" if dialect == "pioneer" else "mumdia")
     cmd = [
@@ -143,7 +145,8 @@ def _native(tmp_path, dialect, settings=None):
     assert output == {"out_lib": str(directory), **manifest}
     assert manifest["format"] == dialect
     assert manifest["targets"] == manifest["decoys"] == 3
-    assert manifest["precursors"] == 6 and manifest["fragments"] > 0
+    assert manifest["precursors"] == 6
+    assert manifest["fragments"] > 0
     return directory, manifest
 
 
@@ -224,7 +227,7 @@ def test_pioneer_indexes(tmp_path, model, mode, kind):
     for item in desc["indexes"]:
         for name in ("main", "presearch"):
             assert (directory / item[name]).stat().st_size > 0
-    import pyarrow.ipc as ipc
+    from pyarrow import ipc
 
     ions = ipc.open_file(str(directory / "precursors_table.arrow")).read_all().to_pylist()
     assert len(ions) == 6

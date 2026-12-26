@@ -1,8 +1,14 @@
+# Arrow and NumPy expose partial signatures for table and array operations.
+# pyright: reportUnknownMemberType=false
 """Energy response contracts using numeric fixtures and stub adapters only."""
+
+from __future__ import annotations
 
 import json
 from contextlib import nullcontext
 from pathlib import Path
+from typing import TYPE_CHECKING, Any
+from unittest.mock import Mock
 
 import numpy as np
 import pyarrow as pa
@@ -14,6 +20,11 @@ from peptide_predictors.config import DEFAULT_GRID, CollisionEnergy, Fragments, 
 from peptide_predictors.energy import EnergyPredictor, SplineFit, align, fitter
 from peptide_predictors.pioneer import Pioneer
 from peptide_predictors.registry import MODELS
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+    from peptide_predictors.core import Peptide
 
 
 @pytest.mark.parametrize(
@@ -27,12 +38,12 @@ from peptide_predictors.registry import MODELS
         {"mode": "spline", "reference_nce": 43},
     ],
 )
-def test_invalid_energy(cfg):
-    with pytest.raises(ValueError):
+def test_invalid_energy(cfg: Any) -> None:
+    with pytest.raises(ValueError, match="validation error"):
         PredictionConfig.model_validate({"collision_energy": cfg})
 
 
-def test_energy_domain_and_selection():
+def test_energy_domain_and_selection() -> None:
     with pytest.raises(ValueError, match="requires an ms2"):
         PredictionConfig.model_validate(
             {"predictors": {"rt": {"model": "deeplc"}}, "collision_energy": {"mode": "spline"}}
@@ -73,7 +84,7 @@ def test_energy_domain_and_selection():
         assert _adapter("splines", name).name == name
 
 
-def test_nonnegative_least_squares():
+def test_nonnegative_least_squares() -> None:
     fit = fitter(DEFAULT_GRID)
     assert fit is fitter(DEFAULT_GRID)
     np.testing.assert_array_equal(
@@ -85,15 +96,16 @@ def test_nonnegative_least_squares():
     y = np.random.default_rng(24).random((120, 8))
     coef = fit.fit(y)
     gradient = (coef @ fit.design.T - y) @ fit.design
-    assert coef.min() == 0 and gradient.min() > -1e-6
+    assert coef.min() == 0
+    assert gradient.min() > -1e-6
     assert np.max(np.abs(coef * gradient)) < 1e-6
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="finite nonnegative"):
         fit.fit([[1.0, np.nan] * 4])
     with pytest.raises(ValueError, match="independent"):
-        SplineFit([20.0, 20.000001, 20.000002, 40.0])
+        SplineFit((20.0, 20.000001, 20.000002, 40.0))
 
 
-def test_raw_and_pioneer_defaults():
+def test_raw_and_pioneer_defaults() -> None:
     model = _adapter("ms2", "altimeter")
     assert EnergyPredictor(model, CollisionEnergy(), pioneer=True).info["kind"] == "native"
     raw = _adapter("splines", "prosit-2020-hcd")
@@ -102,22 +114,24 @@ def test_raw_and_pioneer_defaults():
     assert row["nce"] == 30
     knots = pa.array([[6.0, 13.0, 22.0, 25.0, 33.0, 39.0, 48.0, 55.0]])
     with pytest.raises(ValueError, match="shared knots"):
-        evaluate_intensity(pa.table({"knots": knots, "coefficients": [[1.0, 0.0, 0.0, 1.0]]}), 56)
+        evaluate_intensity(
+            pa.Table.from_pydict({"knots": knots, "coefficients": [[1.0, 0.0, 0.0, 1.0]]}), 56
+        )
 
 
-def test_identity_alignment():
-    a = pa.table({"id": [4, 4], "annotation": ["b1", "y1"], "mz": [11.0, 33.0]})
+def test_identity_alignment() -> None:
+    a = pa.Table.from_pydict({"id": [4, 4], "annotation": ["b1", "y1"], "mz": [11.0, 33.0]})
     assert align(a, a.take([1, 0])).equals(a)
     for b in [a.slice(1), a.take([0, 0]), a.set_column(2, "mz", pa.array([11.0, 44.0]))]:
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match="changed across energies"):
             align(a, b)
     fixed = a.append_column("intensity", pa.array([1.0, 0.0]))
     for e in (21, 30, 40):
         np.testing.assert_array_equal(evaluate_intensity(fixed, e), [1.0, 0.0])
 
 
-def test_area_and_reference_are_distinct():
-    a = pa.table(
+def test_area_and_reference_are_distinct() -> None:
+    a = pa.Table.from_pydict(
         {
             "id": [1, 1],
             "mz": [100.0, 200.0],
@@ -131,18 +145,20 @@ def test_area_and_reference_are_distinct():
     assert chosen["intensity"][0].as_py() == pytest.approx(0.1)
 
 
-def test_workflow_fits_once_and_reorders(monkeypatch, tmp_path):
-    calls = []
+def test_workflow_fits_once_and_reorders(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    calls: list[float] = []
     fit = fitter(DEFAULT_GRID)
     coefficients = np.array([[0.1, 0.6, 0.9, 0.5], [0.9, 0.8, 0.6, 0.3]])
     adapter = _adapter("ms2", "alphapeptdeep")
 
-    def batch(infer, peptides, rows, ids):
+    def batch(
+        infer: Callable[..., Any], peptides: list[Peptide], rows: list[dict[str, Any]], ids: Any
+    ) -> pa.Table:
         e = rows[0]["nce"]
         calls.append(e)
         i = DEFAULT_GRID.index(e)
         n = len(rows)
-        result = pa.table(
+        result = pa.Table.from_pydict(
             {
                 "id": ids.take(np.repeat(np.arange(n), 2)),
                 "annotation": ["y1", "b1"] * n,
@@ -153,13 +169,13 @@ def test_workflow_fits_once_and_reorders(monkeypatch, tmp_path):
         )
         return result.take(np.arange(2 * n)[::-1]) if i % 2 else result
 
-    adapter.open = lambda _: nullcontext()
+    adapter.open = Mock(return_value=nullcontext())
     adapter.predict = batch
-    monkeypatch.setattr(workflow, "_adapter", lambda *_: adapter)
-    monkeypatch.setattr(workflow, "verify", lambda *_: (tmp_path, {}))
+    monkeypatch.setattr(workflow, "_adapter", Mock(return_value=adapter))
+    monkeypatch.setattr(workflow, "verify", Mock(return_value=(tmp_path, {})))
     source = tmp_path / "input.parquet"
     pq.write_table(
-        pa.table(
+        pa.Table.from_pydict(
             {
                 "id": [3, 5],
                 "charge": [2, 2],
@@ -187,7 +203,9 @@ def test_workflow_fits_once_and_reorders(monkeypatch, tmp_path):
     for i in range(len(table)):
         row = table.slice(i, 1)
         np.testing.assert_allclose(
-            evaluate_intensity(row, row["nce"][0].as_py()), row["intensity"].to_numpy(), atol=1.0e-6
+            evaluate_intensity(row, row["nce"][0].as_py()),
+            np.asarray(row["intensity"]),
+            atol=1.0e-6,
         )
     with pytest.raises(ValueError, match="outside fitted range"):
         evaluate_intensity(table, 42)

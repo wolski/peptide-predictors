@@ -1,17 +1,35 @@
 """Use a separate local process for incompatible native thread pools."""
 
+from __future__ import annotations
+
 import os
 import subprocess
 import sys
 from contextlib import contextmanager
 from io import BytesIO
+from typing import TYPE_CHECKING, Any, BinaryIO, cast
 
 import numpy as np
 
+if TYPE_CHECKING:
+    from collections.abc import Callable, Generator
+    from pathlib import Path
+
+    from numpy.typing import NDArray
+
 
 class TensorFlowCPU:
+    """Run TensorFlow locally with the requested CPU thread budget."""
+
+    name: str
+    if TYPE_CHECKING:
+        from contextlib import AbstractContextManager
+
+        network: Callable[[Path], AbstractContextManager[Callable[..., Any]]]
+
     @contextmanager
-    def open(self, path):
+    def open(self, path: Path) -> Generator[Callable[..., Any]]:
+        """Load the verified checkpoint for the lifetime of the prediction batches."""
         count = int(os.environ.get("TF_NUM_INTRAOP_THREADS", "1"))
         loaded = "tensorflow" in sys.modules
         import tensorflow as tf
@@ -31,7 +49,8 @@ class TensorFlowCPU:
                 yield infer
 
 
-def send_arrays(stream, **arrays):
+def send_arrays(stream: BinaryIO, **arrays: NDArray[Any]) -> None:
+    """Write one length-prefixed NumPy archive to the worker pipe."""
     buffer = BytesIO()
     np.savez(buffer, **arrays)
     stream.write(f"{buffer.tell()}\n".encode("ascii"))
@@ -39,7 +58,8 @@ def send_arrays(stream, **arrays):
     stream.flush()
 
 
-def receive_arrays(stream):
+def receive_arrays(stream: BinaryIO) -> dict[str, NDArray[Any]] | None:
+    """Read one tensor batch, returning None at the end of the stream."""
     size = stream.readline()
     if not size:
         return None
@@ -48,21 +68,25 @@ def receive_arrays(stream):
 
 
 @contextmanager
-def isolated(name, path):
+def isolated(name: str, path: Path | str) -> Generator[Callable[..., Any]]:
     """One fresh interpreter per conflicting model. Reuse weights for every batch."""
     command = [sys.executable, "-m", "peptide_predictors._model_worker", name, str(path)]
-    with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
+    with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:  # noqa: S603 - fixed executable and argument vector, no shell
+        stdin = cast("BinaryIO", proc.stdin)
+        stdout = cast("BinaryIO", proc.stdout)
 
-        def infer(**features):
-            send_arrays(proc.stdin, **features)
-            response = receive_arrays(proc.stdout)
+        def infer(**features: NDArray[Any]) -> NDArray[Any]:
+            send_arrays(stdin, **features)
+            response = receive_arrays(stdout)
             if response is None:
-                raise RuntimeError(f"Inference worker exited during {name} prediction")
+                msg = f"Inference worker exited during {name} prediction"
+                raise RuntimeError(msg)
             return response["values"]
 
         try:
             yield infer
         finally:
-            proc.stdin.close()
+            stdin.close()
         if proc.wait():
-            raise RuntimeError(f"Inference worker failed for {name}")
+            msg = f"Inference worker failed for {name}"
+            raise RuntimeError(msg)

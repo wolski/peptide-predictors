@@ -1,32 +1,32 @@
-# Adapted for direct calls from wilhelm-lab/koina, commit d17616997e45f6684a41a898c598e85d06130397. Apache 2.0.
+# Adapted for direct calls from wilhelm-lab/koina
+# Commit d17616997e45f6684a41a898c598e85d06130397. Apache 2.0.
 # Removed Triton plumbing and pointed data paths to staged local copies.
+
+from __future__ import annotations
+
 from functools import reduce
 from operator import add
 from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
+if TYPE_CHECKING:
+    from collections.abc import Callable, Iterable, Sequence
 
-def _mass_sum(values):
+    from numpy.typing import NDArray
+
+
+def _mass_sum(values: Iterable[float]) -> float:
     """Preserve UniSpec's left-to-right accumulation across Python versions."""
     return reduce(add, values, 0.0)
 
 
-def NCE2eV(nce, mz, charge, instrument="lumos"):
-    """
-    Allowed instrument types (230807):
+def NCE2eV(nce: float, mz: float, charge: int, instrument: str = "lumos") -> float:
+    """Allowed instrument types (230807):
     - QE: q_exactive, QEHFX: q_exactive_hfx, LUMOS: lumos, ELITE: elite, VELOS: velos,
-      NONE: use nce (or eV) straight
+      NONE: use nce (or eV) straight.
     """
-    assert instrument.upper() in [
-        "QE",
-        "QEHFX",
-        "LUMOS",
-        "VELOS",
-        "ELITE",
-        "NONE",
-    ], instrument
-
     # NONE should be used when directly inputting eV
     if instrument.lower() == "none":
         return nce
@@ -41,11 +41,11 @@ def NCE2eV(nce, mz, charge, instrument="lumos"):
         elif charge == 5:
             cf = 0.75
         else:
-            raise RuntimeError("Charge not supported")
-    if instrument.lower() in ["qe", "qehfx"]:
-        ev = nce * mz / 500 * cf + 5.7
-    elif instrument.lower() == "elite":
+            msg = "Charge not supported"
+            raise RuntimeError(msg)
         ev = nce * mz / 500 * cf
+        if instrument.lower() != "elite":
+            ev += 5.7
     elif instrument.lower() == "velos":
         if charge == 2:
             ev = (0.0015 * nce - 0.0004) * mz
@@ -54,7 +54,8 @@ def NCE2eV(nce, mz, charge, instrument="lumos"):
         elif charge == 4:
             ev = (0.0008 * nce + 0.0061) * mz
         else:
-            raise RuntimeError("Charge not supported")
+            msg = "Charge not supported"
+            raise RuntimeError(msg)
     elif instrument.lower() == "lumos":
         if charge == 1:
             crosspoint = (-0.4873 * nce + 0.1931) / (-0.00094 * nce + 5.11e-4)
@@ -81,15 +82,17 @@ def NCE2eV(nce, mz, charge, instrument="lumos"):
             else:
                 ev = (1.44e-3 * nce - 4e-5) * mz - 0.0633 * nce + 6.010
         else:
-            raise RuntimeError("Charge not supported")
+            msg = "Charge not supported"
+            raise RuntimeError(msg)
     else:
-        raise RuntimeError("instrument type not found")
+        msg = "instrument type not found"
+        raise RuntimeError(msg)
 
     return ev
 
 
 class UniSpecMath:
-    def __init__(self):
+    def __init__(self) -> None:
         super().__init__()
         self.output_dtype = None
 
@@ -117,7 +120,7 @@ class UniSpecMath:
             # 4: 'CAM'
         }
         self.rev_mdicum = {n: m for m, n in self.mdicum.items()}
-        self.um2ch = lambda num: self.mdic[self.mdicum[num]]
+        self.um2ch: Callable[[int], int] = lambda num: self.mdic[self.mdicum[num]]
 
         self.revmdic = {b: a for a, b in self.mdic.items()}
         self.mass = {
@@ -135,9 +138,8 @@ class UniSpecMath:
         self.channels = len(self.dic) + len(self.mdic) + self.chrng + 1
         self.seq_len = 40
 
-    def calcmass(self, seq, pcharge, mods, ion):
-        """
-        Calculating the mass of fragments
+    def calcmass(self, seq: str, pcharge: int, mods: Sequence[tuple[int, int]], ion: str) -> float:
+        """Calculating the mass of fragments.
 
         Parameters
         ----------
@@ -146,19 +148,19 @@ class UniSpecMath:
         mods : Modification lists of list ([[pos(int), typ(int)],...])
         ion : Ion type (str)
 
-        Returns
+        Returns:
         -------
         mass as a float
 
         """
         # modification
         modamt = len(mods)
-        modlst = []
+        modlst: list[tuple[int, float]] = []
         if modamt > 0:
             for mod in mods:
                 [pos, typ] = mod  # mod position, amino acid, and type
                 typ = self.mdicum[typ]
-                modlst.append([int(pos), self.mass[typ]])
+                modlst.append((int(pos), self.mass[typ]))
 
         # isotope
         isomass = self.mass["iso1"] if "+i" in ion else self.mass["iso2"]
@@ -172,9 +174,9 @@ class UniSpecMath:
         # If internal calculate here and return
         if ion[:3] == "Int":
             ion = ion.split("+")[0] if iso != 0 else ion
-            ion = ion.split("-")
-            nl = self.mass[ion[1]] if len(ion) > 1 else 0
-            [start, extent] = [int(z) for z in ion[0][3:].split(">")]
+            parts = ion.split("-")
+            nl = self.mass[parts[1]] if len(parts) > 1 else 0
+            [start, extent] = [int(z) for z in parts[0][3:].split(">")]
             modmass = _mass_sum(
                 [ms[1] for ms in modlst if ((ms[0] >= start) & (ms[0] < (start + extent)))]
             )
@@ -207,7 +209,8 @@ class UniSpecMath:
             mult = int(hold[0][0]) if ((ord(hold[0][0]) >= 48) & (ord(hold[0][0]) <= 57)) else ""
             hold[0] = str(mult) + "C2H5NOS"
             del (hold[1], hold[1])
-        for item in hold:
+        for loss in hold:
+            item = loss
             if "+" in item:  # only CO can be a +
                 items = item.split("+")  # split it e.g. H2O+CO
                 nl -= self.mass[items[0]]  # always minus the first
@@ -228,19 +231,19 @@ class UniSpecMath:
                 [mod[1] for mod in modlst if num > mod[0]]
             )  # if modification is before extent from n terminus
             return self.mass["i"] + (sm + modmass - self.mass["CO"] + nl + iso * isomass) / charge
-        elif let == "b":
+        if let == "b":
             sm = _mass_sum([self.mass[aa] for aa in seq[:num]])
             modmass = _mass_sum(
                 [mod[1] for mod in modlst if num > mod[0]]
             )  # if modification is before extent from n terminus
             return self.mass["i"] + (sm + modmass + nl + iso * isomass) / charge
-        elif let == "p":
+        if let == "p":
             # p eq.: proton + (aa+H2O+mods+i)/charge
             sm = _mass_sum([self.mass[aa] for aa in seq])
             charge = int(pcharge) if ((charge == 1) & ("^1" not in ion)) else charge
             modmass = _mass_sum([mod[1] for mod in modlst])  # add all modifications
             return self.mass["i"] + (sm + self.mass["H2O"] + modmass + nl + iso * isomass) / charge
-        elif let == "y":
+        if let == "y":
             sm = _mass_sum([self.mass[aa] for aa in seq[-num:]])
             modmass = _mass_sum(
                 [mod[1] for mod in modlst if ((len(seq) - num) <= mod[0])]
@@ -248,13 +251,12 @@ class UniSpecMath:
             return (
                 self.mass["i"] + (sm + self.mass["H2O"] + modmass + nl + iso * isomass) / charge
             )  # 0.9936 1.002
-        elif let == "I":
+        if let == "I":
             sm = self.mass[letnum]
             return (sm + iso * isomass) / charge
-        else:
-            return False
+        return False
 
-    def inptsr(self, info):
+    def inptsr(self, info: Any) -> NDArray[Any]:
 
         (seq, mod, charge, ev, _nce) = info
         output = np.zeros((self.channels, self.seq_len), dtype=np.float32)
@@ -278,9 +280,8 @@ class UniSpecMath:
 
         return output
 
-    def filter_fake(self, pepinfo, masses, ions):
-        """
-        Filter out the ions which cannot possibly occur for the peptide being
+    def filter_fake(self, pepinfo: Any, masses: NDArray[Any], ions: Sequence[str]) -> NDArray[Any]:
+        """Filter out the ions which cannot possibly occur for the peptide being
          predicted.
 
         Parameters
@@ -290,7 +291,7 @@ class UniSpecMath:
         masses: array of predicted ion masses
         ions : array or list of predicted ion strings.
 
-        Returns
+        Returns:
         -------
         Return a numpy boolean array which you can use externally to select
          indices of m/z, abundance, or ion arrays
@@ -299,13 +300,13 @@ class UniSpecMath:
         (seq, mods, _charge, _ev, _nce) = pepinfo
 
         # modification
-        modlst = []
+        modlst: list[str] = []
         if len(mods) > 0:
             for mod in mods:
                 [_pos, typ] = mod
                 modlst.append(self.mdicum[typ])
 
-        filt = []
+        filt: list[bool] = []
         for ion in ions:
             ext = (
                 len(seq)
@@ -340,7 +341,7 @@ class UniSpecMath:
         # Qian says all masses must be >60 and <1900
         return (np.array(filt)) & (masses > 60)
 
-    def convert_internal_batch(self, ions, info):
+    def convert_internal_batch(self, ions: NDArray[Any], info: Any) -> None:
         for i, j in enumerate(info):
             seq, _mod, _charge, _ev, _nce = j
             for k, ion in enumerate(ions[i]):
@@ -354,13 +355,13 @@ class UniSpecMath:
 
     def ToSpec(
         self,
-        pred,
-        pepinfo,
-        top=200,
-        rm_lowmz=True,
-        rm_fake=True,
-        ion_indices=None,
-    ):
+        pred: NDArray[Any],
+        pepinfo: Any,
+        top: int = 200,
+        rm_lowmz: bool = True,  # noqa: ARG002 - shared adapter signature
+        rm_fake: bool = True,
+        ion_indices: Sequence[int] | None = None,
+    ) -> tuple[NDArray[Any], NDArray[Any], NDArray[Any]]:
 
         pred /= pred.max(1, keepdims=True)
         if ion_indices is None:

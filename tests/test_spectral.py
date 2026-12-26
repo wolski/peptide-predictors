@@ -1,7 +1,10 @@
 """Offline data and command contracts. These tests never load a predictive model."""
 
+from __future__ import annotations
+
 import json
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import polars as pl
@@ -24,21 +27,23 @@ from peptide_predictors.spectral import (
 )
 
 
-def test_library_options(tmp_path, capsys):
+def test_library_options(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     path = tmp_path / "tiny.fasta"
     path.write_text(">sp|P1|ONE_HUMAN\nAAAACLDKWGDIEFPPPFGR\n")
     cmd = ["library", "--fasta", str(path), "--profile", "hye", "--dry-run"]
 
-    def dry(*args):
+    def dry(*args: Any) -> dict[str, Any]:
         main([*cmd, *args])
         return json.loads(capsys.readouterr().out)
 
     default = dry()
-    assert default["models"]["ms2"] == "altimeter" and default["ms2_evaluations_per_precursor"] == 1
+    assert default["models"]["ms2"] == "altimeter"
+    assert default["ms2_evaluations_per_precursor"] == 1
     grid = dry("--ms2-model", "prosit-2020-hcd", "--nce", "30", "--prepare-for", "mumdia")
     assert grid["fit_grid"] == [20, 28, 34, 41]
     assert grid["ms2_evaluations_per_precursor"] == 4
-    assert grid["nce"] == 30 and set(grid["library"]["prepare_for"]) == {"diann", "mumdia"}
+    assert grid["nce"] == 30
+    assert set(grid["library"]["prepare_for"]) == {"diann", "mumdia"}
     assert dry("--ms2-model", "prosit-2020-hcd", "--fast")["ms2_evaluations_per_precursor"] == 1
     assert dry("--ms2-model", "ms2pip-hcd2021")["fit_grid"] is None
     config = tmp_path / "eight.json"
@@ -65,7 +70,7 @@ def test_library_options(tmp_path, capsys):
     assert set(tmp_path.iterdir()) == {path, config}
 
 
-def test_energy_specific_selection():
+def test_energy_specific_selection() -> None:
     data = pl.DataFrame(
         {
             "id": [2] * 5,
@@ -82,7 +87,7 @@ def test_energy_specific_selection():
         "kind": "fitted",
     }
 
-    def ranked(nce):
+    def ranked(nce: float) -> pl.DataFrame:
         return select(Curve(info, nce, False).evaluate(frame), f)
 
     assert ranked(21)["annotation"].item() == "b2"
@@ -96,7 +101,7 @@ def test_energy_specific_selection():
         Curve(dict(info, knots=[0] * 8), 30, False)
 
 
-def test_scan_does_not_split_spectrum(tmp_path):
+def test_scan_does_not_split_spectrum(tmp_path: Path) -> None:
     path = tmp_path / "rows.parquet"
     n = 131072
     pl.DataFrame({"spectrum_id": [1] * (n - 1) + [2] * (n + 5) + [3]}).write_parquet(
@@ -107,10 +112,10 @@ def test_scan_does_not_split_spectrum(tmp_path):
     assert [v for g in groups for v in g["spectrum_id"].unique().to_list()] == [1, 2, 3]
 
 
-def test_corrupt_library_rejected_before_export(tmp_path):
+def test_corrupt_library_rejected_before_export(tmp_path: Path) -> None:
     for name in FILES:
         (tmp_path / name).write_bytes(b"placeholder")
-    doc = {
+    doc: dict[str, Any] = {
         "format": "parquet",
         "library_version": 1,
         "files": {n: checksum(tmp_path / n) for n in FILES},
@@ -125,11 +130,11 @@ def test_corrupt_library_rejected_before_export(tmp_path):
         Spectra.read(tmp_path)
 
 
-def test_candidate_validation_and_collisions(tmp_path):
+def test_candidate_validation_and_collisions(tmp_path: Path) -> None:
     ions = pl.DataFrame({"spectrum_id": [1, 2]})
     peaks = pl.DataFrame({"spectrum_id": [1], "intensity": [1.0], "mz": [50.0]})
 
-    def check(*frames):
+    def check(*frames: pl.DataFrame) -> list[pl.DataFrame]:
         return list(
             Spectra(tmp_path, ions, frames, {"collision_energy": {"kind": "fixed"}}).checked()
         )
@@ -149,7 +154,7 @@ def test_candidate_validation_and_collisions(tmp_path):
     assert dest.read_text() == "user"
 
 
-def test_rank_stable_across_spectrum_order_and_ties():
+def test_rank_stable_across_spectrum_order_and_ties() -> None:
     frame = candidates(
         pl.DataFrame(
             {
@@ -169,7 +174,7 @@ def test_rank_stable_across_spectrum_order_and_ties():
     )
 
 
-def test_interrupted_publication(tmp_path, monkeypatch):
+def test_interrupted_publication(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     import os
 
     src, dest = tmp_path / "stage", tmp_path / "dest"
@@ -178,21 +183,23 @@ def test_interrupted_publication(tmp_path, monkeypatch):
     (src / "manifest.json").touch()
     original = os.link
 
-    def interrupt(path, target):
+    def interrupt(path: Path, target: Path) -> None:
         if path.name == "manifest.json":
             assert (dest / "data").exists()
-            raise OSError("disk full")
+            msg = "disk full"
+            raise OSError(msg)
         original(path, target)
 
     monkeypatch.setattr(os, "link", interrupt)
     with pytest.raises(OSError, match="disk full"):
         publish(src, dest)
-    assert not dest.exists() and (src / "data").exists()
+    assert not dest.exists()
+    assert (src / "data").exists()
 
 
-def test_curve_selection_skips_whole_decoy_batches():
+def test_curve_selection_skips_whole_decoy_batches() -> None:
     # One batch falls between requested IDs, another beyond the last requested ID.
-    def batch(i):
+    def batch(i: int) -> pl.DataFrame:
         data = pl.DataFrame(
             {"id": [i], "annotation": ["b2"], "mz": [170.0], "coefficients": [[1.0] * 4]}
         )
@@ -208,16 +215,16 @@ def test_curve_selection_skips_whole_decoy_batches():
             "grid": [20, 26, 35, 41],
         }
     }
-    source = Spectra(Path("."), ions, frames, meta)
+    source = Spectra(Path(), ions, frames, meta)
     selected = source.selected(ions[[0, 3]], Fragments(), 30)
     assert [frame["id"].to_list() for frame in selected] == [[0], [3]]
 
 
-def test_stage4_defaults_and_overrides(tmp_path, capsys):
+def test_stage4_defaults_and_overrides(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     from peptide_predictors.config import DEFAULT_GRID
     from peptide_predictors.library import _resolve
 
-    def resolve(name, config=None, fast=False):
+    def resolve(name: str, config: Any = None, fast: bool = False) -> Any:
         cfg = _resolve(config, "diann", fast, name, 30, None, None, None)
         return cfg.collision_energy
 
@@ -240,7 +247,8 @@ def test_stage4_defaults_and_overrides(tmp_path, capsys):
     explicit.write_text('{"collision_energy":{"mode":"spline","grid":[20,26,35,41]}}')
     for name, spec in fitted.items():
         candidate = spec["four_point_candidate"]
-        assert len(candidate) == 4 and not set(candidate) & {21, 24, 27, 30, 33, 36, 39}
+        assert len(candidate) == 4
+        assert not set(candidate) & {21, 24, 27, 30, 33, 36, 39}
         default = candidate if spec["four_point_passed"] else list(DEFAULT_GRID)
         assert spec["grid"] == resolve(name).grid == default
         assert resolve(name, explicit).grid == [20, 26, 35, 41]
@@ -252,4 +260,23 @@ def test_stage4_defaults_and_overrides(tmp_path, capsys):
     main(["library", "--fasta", str(fasta), "--dry-run", "--ms2-model", "unispec"])
     report = json.loads(capsys.readouterr().out)
     assert report["threads"].keys() == report["models"].keys()
-    assert report["fit_grid"] == list(DEFAULT_GRID) and report["ms2_evaluations_per_precursor"] == 8
+    assert report["fit_grid"] == list(DEFAULT_GRID)
+    assert report["ms2_evaluations_per_precursor"] == 8
+
+
+def test_empty_spectra(tmp_path: Path) -> None:
+    data = pl.DataFrame({"spectrum_id": []}, schema={"spectrum_id": pl.Int64})
+    data.write_parquet(tmp_path / "empty.parquet")
+    assert list(_scan(tmp_path / "empty.parquet")) == []
+    for name in FILES[:3]:
+        (tmp_path / name).touch()
+    spectra = Spectra(tmp_path, data, [data], {})
+    with pytest.raises(ValueError, match="no candidate"):
+        spectra.save(tmp_path / "empty")
+    with pytest.raises(ValueError, match="outside spline"):
+        Curve({"knots": NATIVE_KNOTS}, 60.0, False)
+    spectra.meta = {"collision_energy": {"kind": "fixed", "nce": 30.0}}
+    with pytest.raises(ValueError, match="ambiguous"):
+        list(
+            spectra.selected(pl.DataFrame({"id": [1, 2], "spectrum_id": [1, 1]}), Fragments(), 30.0)
+        )

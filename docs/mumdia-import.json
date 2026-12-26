@@ -1,0 +1,7 @@
+{
+  "rt_im_train": {
+    "library_irt": "library",
+    "multihead_calibration": 0,
+    "finetune_deeplc": false
+  }
+}

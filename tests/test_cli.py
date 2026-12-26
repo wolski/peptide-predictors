@@ -1,5 +1,11 @@
+# Arrow and NumPy expose partial signatures for table and array operations.
+# pyright: reportUnknownMemberType=false
+from __future__ import annotations
+
 import json
 from contextlib import nullcontext
+from typing import TYPE_CHECKING, Any
+from unittest.mock import Mock
 
 import pyarrow as pa
 import pyarrow.parquet as pq
@@ -8,12 +14,17 @@ import pytest
 from peptide_predictors import cli, core
 from peptide_predictors.config import PredictionConfig, load_config
 
+if TYPE_CHECKING:
+    from pathlib import Path
 
-def test_predict_keeps_diagnostics_out_of_json(tmp_path, capsys, monkeypatch):
+
+def test_predict_keeps_diagnostics_out_of_json(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
     settings = tmp_path / "config.json"
     settings.write_text("{}")
 
-    def noisy_runtime(*args, **kwargs):
+    def noisy_runtime(*args: Any, **kwargs: Any) -> Any:
         print("Model progress")
         return {"rows": 1}
 
@@ -24,7 +35,7 @@ def test_predict_keeps_diagnostics_out_of_json(tmp_path, capsys, monkeypatch):
     assert "Model progress" in output.err
 
 
-def test_json_commands(tmp_path, capsys):
+def test_json_commands(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     assert cli.main(["config", "schema"]) == 0
     assert json.loads(capsys.readouterr().out) == PredictionConfig.model_json_schema()
     cli.main(["config", "init"])
@@ -38,12 +49,14 @@ def test_json_commands(tmp_path, capsys):
     cfg.write_text('{"runtime":{"threads":2}}')
     cli.main(["config", "validate", str(cfg), "--resolved"])
     resolved = json.loads(capsys.readouterr().out)
-    assert resolved["runtime"]["threads"] == 2 and resolved["runtime"]["offline"]
+    assert resolved["runtime"]["threads"] == 2
+    assert resolved["runtime"]["offline"]
     cfg.write_text('{"runtime":{"offline": false}}')
     with pytest.raises(SystemExit, match="2"):
         cli.main(["config", "validate", str(cfg)])
     read = capsys.readouterr()
-    assert not read.out and "offline" in read.err
+    assert not read.out
+    assert "offline" in read.err
 
 
 @pytest.mark.parametrize(
@@ -55,7 +68,7 @@ def test_json_commands(tmp_path, capsys):
         ["models", "verify", "bad-name"],
     ],
 )
-def test_invalid_models_arguments(args):
+def test_invalid_models_arguments(args: Any) -> None:
     with pytest.raises(SystemExit, match="2"):
         cli.main(args)
 
@@ -69,7 +82,9 @@ def test_invalid_models_arguments(args):
         ("splines", []),
     ],
 )
-def test_raw_commands(task, args, monkeypatch, tmp_path):
+def test_raw_commands(
+    task: str, args: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     source = tmp_path / "in.parquet"
     out = tmp_path / "out.parquet"
     pq.write_table(
@@ -78,14 +93,18 @@ def test_raw_commands(task, args, monkeypatch, tmp_path):
     )
     original = cli._adapter
 
-    def fixture(*args):
+    def fixture(*args: Any) -> Any:
         adapter = original(*args)
-        adapter.open = lambda path: nullcontext()
-        adapter.predict = lambda infer, peptides, rows, ids: pa.table({"id": ids})
+        adapter.open = Mock(return_value=nullcontext())
+
+        def batch(infer: Any, peptides: Any, rows: Any, ids: Any) -> pa.Table:
+            return pa.table({"id": ids})
+
+        adapter.predict = batch
         return adapter
 
     monkeypatch.setattr(cli, "_adapter", fixture)
-    monkeypatch.setattr(core, "verify", lambda *_: (None, {}))
+    monkeypatch.setattr(core, "verify", Mock(return_value=(None, {})))
     command = [task, str(source), str(out), "--batch-size", "2", *args]
     cli.main(command)
     assert pq.read_table(out)["id"].to_pylist() == [1]
@@ -93,7 +112,9 @@ def test_raw_commands(task, args, monkeypatch, tmp_path):
         cli.main(command)
 
 
-def test_module_entrypoint(monkeypatch, capsys):
+def test_module_entrypoint(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
     import runpy
     import sys
 

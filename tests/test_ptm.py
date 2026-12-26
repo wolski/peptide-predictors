@@ -1,5 +1,8 @@
+from __future__ import annotations
+
 import os
 from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import pyarrow as pa
@@ -9,11 +12,15 @@ from peptide_predictors import predict_ms2, predict_rt
 from peptide_predictors.core import Peptide
 from peptide_predictors.ptm import PrositPTM
 
+if TYPE_CHECKING:
+    from collections.abc import Callable
+    from unittest.mock import MagicMock
+
 data = np.load(Path(__file__).with_name("ptm.npz"), allow_pickle=False)
 integration = pytest.mark.skipif("PEPTIDE_MODELS" not in os.environ, reason="set PEPTIDE_MODELS")
 
 
-def example():
+def example() -> pa.Table:
     return pa.table(
         {
             "id": [12, 6],
@@ -25,7 +32,7 @@ def example():
     )
 
 
-def test_ptm_features():
+def test_ptm_features() -> None:
     rows = example().to_pylist()
     feats = PrositPTM("prosit-2024-ptm").features(
         [Peptide.parse(r["peptidoform"]) for r in rows], rows
@@ -36,13 +43,14 @@ def test_ptm_features():
 
 @pytest.mark.models
 @integration
-def test_ptm_2024_reference():
+def test_ptm_2024_reference() -> None:
     out = predict_ms2(example(), model="prosit-2024-ptm")
     mask = data["intensities"] >= 0
     np.testing.assert_array_equal(out["annotation"], data["annotation"][mask])
     np.testing.assert_allclose(out["intensity"], data["intensities"][mask], atol=1e-6, rtol=0)
     np.testing.assert_array_equal(
-        out["mz"].to_numpy().astype("float32"), data["mz"][mask].astype("float32")
+        np.asarray(out["mz"], dtype=np.float64).astype("float32"),
+        data["mz"][mask].astype("float32"),
     )
     assert out["fragmentation"].to_pylist() == ["HCD"] * int(mask[0].sum()) + ["CID"] * int(
         mask[1].sum()
@@ -56,7 +64,7 @@ def test_ptm_2024_reference():
     raises=AssertionError,
     reason="Shared 2024 and 22PTM iRT weights miss Koina's 1e-6 threshold on tested CPUs",
 )
-def test_ptm_irt_published_tolerance():
+def test_ptm_irt_published_tolerance() -> None:
     out = predict_rt(example(), model="prosit-2024-ptm-irt")
     np.testing.assert_allclose(out["rt"], data["irt"].ravel(), atol=1e-6, rtol=0)
 
@@ -66,7 +74,7 @@ def test_ptm_irt_published_tolerance():
 @pytest.mark.parametrize(
     "model", ["2024-ptm", "2025-40ptm", "2025-22ptm", "2025-ptm1", "2025-ptm2", "2025-lac"]
 )
-def test_ptm_pair_execution(model):
+def test_ptm_pair_execution(model: str) -> None:
     table = example()
     if model.endswith(("ptm1", "lac", "ptm2")):
         modified = "PEPM[UNIMOD:35]TIDEK" if model.endswith("ptm2") else "PEPTIDEK[UNIMOD:2114]"
@@ -76,19 +84,25 @@ def test_ptm_pair_execution(model):
     model = "prosit-" + model
     ms = predict_ms2(table, model=model)
     rt = predict_rt(table, model=model + "-irt")
-    assert rt["id"].equals(table["id"]) and rt.schema.metadata[b"scale"] == b"iRT"
-    assert np.isfinite(rt["rt"]).all() and np.ptp(rt["rt"].to_numpy()) > 0
+    assert rt["id"].equals(table["id"])
+    assert rt.schema.metadata[b"scale"] == b"iRT"
+    assert np.isfinite(rt["rt"]).all()
+    assert np.ptp(np.asarray(rt["rt"], dtype=np.float64)) > 0
     for key in [12, 6]:
-        y = ms["intensity"].to_numpy()[ms["id"].to_numpy() == key]
-        assert len(y) > 0 and np.max(y) == 1 and np.min(y) >= 0
+        y = np.asarray(ms["intensity"], dtype=np.float64)[
+            np.asarray(ms["id"], dtype=np.int64) == key
+        ]
+        assert len(y) > 0
+        assert np.max(y) == 1
+        assert np.min(y) >= 0
     if model in ("prosit-2024-ptm", "prosit-2025-22ptm"):
         assert b"validation" in rt.schema.metadata
-        assert np.max(np.abs(rt["rt"].to_numpy() - data["irt"].ravel())) < 0.0001
+        assert np.max(np.abs(np.asarray(rt["rt"], dtype=np.float64) - data["irt"].ravel())) < 0.0001
 
 
 @pytest.mark.models
 @integration
-def test_metamorpheus_network():
+def test_metamorpheus_network() -> None:
     import torch
 
     from peptide_predictors.metamorpheus import MetaMorpheus, _network
@@ -119,7 +133,9 @@ def test_metamorpheus_network():
     ]
     for i, expected in enumerate(reference, 1):
         np.testing.assert_allclose(
-            output["intensity"].to_numpy()[output["id"].to_numpy() == i][:5],
+            np.asarray(output["intensity"], dtype=np.float64)[
+                np.asarray(output["id"], dtype=np.int64) == i
+            ][:5],
             expected,
             rtol=0,
             atol=2e-5,
@@ -130,6 +146,70 @@ def test_metamorpheus_network():
     assert np.isfinite(result["intensity"]).all()
 
     mixed = predict_ms2(t.take([2, 0, 1]), model="prosit-2026-metamorpheus", batch_size=2)
-    expected = pa.concat_tables([result.filter(result["id"].to_numpy() == i) for i in (3, 1, 2)])
+    expected = pa.concat_tables(
+        [result.filter(np.asarray(result["id"], dtype=np.int64) == i) for i in (3, 1, 2)]
+    )
     assert mixed.drop(["intensity"]).equals(expected.drop(["intensity"]), check_metadata=True)
     np.testing.assert_allclose(mixed["intensity"], expected["intensity"], rtol=1e-5, atol=1e-6)
+
+
+@pytest.mark.parametrize(
+    "name", ["prosit-2025-40ptm", "prosit-2025-lac", "prosit-2025-lac-irt", "prosit-2024-ptm-irt"]
+)
+def test_encoder_and_output(name: str, row: dict[str, Any]) -> None:
+    from unittest.mock import MagicMock
+
+    model = PrositPTM(name)
+    peptide = Peptide.parse(row["peptidoform"])
+    model.validate(peptide, row)
+    if not model.is_rt:
+        with pytest.raises(ValueError, match="HCD or CID"):
+            model.validate(peptide, {**row, "fragmentation": "invalid"})
+        if model.lac:
+            with pytest.raises(ValueError, match="expected Lumos"):
+                model.validate(peptide, {**row, "instrument": "invalid"})
+    features = model.features([peptide], [row])
+    if model.lac:
+        assert features["input_1" if model.is_rt else "modified_sequence"][0, 2] == 23
+    else:
+        assert features["mod_gain"][0, 2].sum() > 6
+    fake = MagicMock(return_value=np.ones((1, 1 if model.is_rt else 174)))
+    table = model.predict(fake, [peptide], [row], pa.array([17]))
+    assert len(table) == (1 if model.is_rt else 36)
+    fake.return_value = np.full((1, 174), np.nan)
+    with pytest.raises(ValueError, match="nonfinite"):
+        model.predict(fake, [peptide], [row], pa.array([17]))
+
+
+def test_native_mass_and_terminal_gain() -> None:
+    from peptide_predictors.ptm import encode, mass_sequence
+
+    p = Peptide.parse("[UNIMOD:1]-PEPTIDE")
+    assert mass_sequence(p).startswith("[+42.010")
+    assert encode([p])[1][0, 0].sum() > 0
+
+
+@pytest.mark.parametrize("model_name", ["prosit-2025-lac", "prosit-2025-40ptm"])
+def test_ptm_network_interfaces(
+    modules: Callable[..., MagicMock], model_name: str, tmp_path: Path
+) -> None:
+    from types import SimpleNamespace
+
+    tf = modules("tensorflow")
+    model = PrositPTM(model_name)
+    spec = SimpleNamespace(name="seq", dtype="int")
+    if model.tokenized:
+        meta = tf.compat.v1.saved_model.loader.load.return_value
+        meta.signature_def = {
+            "serving_default": SimpleNamespace(inputs={"seq": spec}, outputs={"output": spec})
+        }
+        tf.Graph.return_value.get_tensor_by_name.return_value.dtype.as_numpy_dtype = np.int64
+        tf.compat.v1.Session.return_value.__enter__.return_value.run.return_value = np.ones(1)
+    else:
+        fn = tf.saved_model.load.return_value.signatures["serving_default"]
+        fn.structured_input_signature = ((), {"seq": spec})
+        fn.return_value = {"out": SimpleNamespace(numpy=lambda: np.ones(1))}
+    with model.network(tmp_path) as infer:
+        with pytest.raises(ValueError, match="incorrect PTM inputs"):
+            infer(bad=np.arange(2))
+        assert infer(seq=np.arange(2)).item() == 1

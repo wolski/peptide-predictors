@@ -1,63 +1,89 @@
 default_install_hook_types: [pre-commit, pre-push]
+
 repos:
   - repo: local
     hooks:
       - id: ruff-check
-        name: Ruff lint
-        entry: uv run --frozen ruff check --force-exclude
+        name: ruff (lint)
+        entry: uv run --frozen ruff check --force-exclude --fix
         language: system
         types_or: [python, pyi]
+        require_serial: true
         stages: [pre-commit]
+
       - id: ruff-format
-        name: Ruff format
-        entry: uv run --frozen ruff format --check --force-exclude
+        name: ruff (format)
+        entry: uv run --frozen ruff format --force-exclude
         language: system
         types_or: [python, pyi]
+        require_serial: true
         stages: [pre-commit]
+
       - id: pyright
-        name: Strict types for configuration, CLI, editor and workflow
-        entry: uv run --frozen pyright
+        name: pyright (strict)
+        entry: uv run --frozen --group dev pyright
         language: system
-        pass_filenames: false
         always_run: true
+        pass_filenames: false
         stages: [pre-commit]
+
       - id: deptry
-        name: Dependency declarations
-        entry: uv run --frozen deptry .
+        name: dependency declarations
+        entry: uv run --frozen --group dev deptry .
         language: system
-        pass_filenames: false
         always_run: true
+        pass_filenames: false
         stages: [pre-commit]
+
+      - id: check-tests-structure
+        name: tests mirror sources
+        entry: uv run --frozen check-tests-structure
+        language: system
+        always_run: true
+        pass_filenames: false
+        stages: [pre-commit]
+
       - id: pytest-coverage
-        name: Offline tests without model execution
+        name: tests and branch coverage
         entry: >-
           uv run --frozen pytest -m "not models"
-          --cov=peptide_predictors --cov-branch --cov-report=term-missing
+          --cov=peptide_predictors
+          --cov-branch
+          --cov-report=xml:coverage.xml
+          --cov-report=term-missing
         language: system
-        pass_filenames: false
         always_run: true
+        pass_filenames: false
         stages: [pre-push]
-      - id: config-coverage
-        name: Full line and branch coverage of the JSON workflow
-        entry: >-
-          uv run --frozen coverage report --fail-under=100
-          src/peptide_predictors/config.py src/peptide_predictors/cli.py
-          src/peptide_predictors/ui.py src/peptide_predictors/workflow.py
+
+      - id: diff-cover
+        name: changed-line coverage
+        entry: uv run --frozen python scripts/diff_coverage.py
         language: system
-        pass_filenames: false
         always_run: true
+        pass_filenames: false
         stages: [pre-push]
-      - id: mkdocs
-        name: Strict configuration guide build
+
+      - id: package-smoke
+        name: package smoke
+        entry: uv run --frozen python scripts/package_smoke.py
+        language: system
+        always_run: true
+        pass_filenames: false
+        stages: [pre-push]
+
+      - id: mkdocs-strict
+        name: strict documentation build
         entry: uv run --frozen --group docs mkdocs build --strict
         language: system
-        pass_filenames: false
         always_run: true
+        pass_filenames: false
         stages: [pre-push]
-      - id: build
-        name: Source distribution and wheel
-        entry: uv build
+
+      - id: dependency-audit
+        name: dependency vulnerability audit
+        entry: uv run --frozen pip-audit --local --skip-editable --progress-spinner=off
         language: system
-        pass_filenames: false
         always_run: true
-        stages: [pre-push]
+        pass_filenames: false
+        stages: [manual]

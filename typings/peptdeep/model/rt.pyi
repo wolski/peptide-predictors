@@ -1,0 +1,3 @@
+from typing import Any
+
+def AlphaRTModel(*, device: str) -> Any: ...

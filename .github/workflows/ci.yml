@@ -1,0 +1,88 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      DIFF_COVER_BASE: ${{ github.event.pull_request.base.sha || github.event.before || 'HEAD^' }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v10.3.0
+        with:
+          enable-cache: true
+
+      - name: Install Python
+        run: uv python install
+
+      - name: Sync locked environment
+        run: uv sync --frozen --group docs
+
+      - name: Run pre-commit checks
+        run: uv run --no-sync pre-commit run --hook-stage pre-commit --all-files
+
+      - name: Run pre-push checks
+        run: uv run --no-sync pre-commit run --hook-stage pre-push --all-files
+
+  tests-matrix:
+    name: tests (py${{ matrix.python }}, ${{ matrix.resolution }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        # Exercise the supported range at both ends: minimum Python with the
+        # oldest direct dependencies, and maximum Python with the newest. This
+        # leg is deliberately non-frozen (it re-resolves per matrix entry), so
+        # it cannot reuse the --frozen pytest-coverage hook. Bump "3.14" when a
+        # newer interpreter enters the supported range.
+        include:
+          - python: "3.12"
+            resolution: "lowest-direct"
+          - python: "3.14"
+            resolution: "highest"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v10.3.0
+        with:
+          enable-cache: true
+
+      - name: Install Python
+        run: uv python install ${{ matrix.python }}
+
+      - name: Sync environment (${{ matrix.resolution }})
+        # Test the base package without the Python 3.12-only combined model lock.
+        run: |
+          uv venv --python ${{ matrix.python }}
+          uv pip install --resolution ${{ matrix.resolution }} -e . 'pytest>=9,<10' 'pytest-cov>=7,<8' 'pandas>=2.3.3,<3'
+          uv pip check
+
+      - name: Run tests with branch coverage
+        # The 100% threshold comes from [tool.coverage.report] in pyproject.toml,
+        # the same source the pytest-coverage hook uses -- not a duplicated flag.
+        run: >-
+          .venv/bin/python -m pytest -m "not models"
+          --cov=peptide_predictors
+          --cov-branch
+          --cov-report=term-missing

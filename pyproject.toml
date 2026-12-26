@@ -5,7 +5,7 @@ build-backend = "uv_build"
 [project]
 name = "peptide-predictors"
 version = "0.1.0.dev3"
-description = "Local CPU inference for peptide retention times, mobility and annotated fragment spectra"
+description = "Offline spectral library generation for MuMDIA and Pioneer.jl with DIA-NN export"
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
@@ -14,7 +14,7 @@ dependencies = [
     "polars>=1.43.2,<2",
     "protein-fasta[cli] @ git+https://github.com/anndata-omics-bridge/protein-fasta.git@9bee310caec351011b8339198f85ddf6eb06a808",
     "numpy>=1.26",
-    "pyarrow>=16",
+    "pyarrow>=20",
     "pydantic>=2.10,<3",
     "pyteomics>=4.7.5,<5",
 ]
@@ -33,18 +33,28 @@ alpha = [
 ]
 test = ["pytest>=8", "ruff>=0.12"]
 
+[project.urls]
+Documentation = "https://wolski.github.io/peptide-predictors/"
+Repository = "https://github.com/wolski/peptide-predictors"
+Issues = "https://github.com/wolski/peptide-predictors/issues"
+
 [project.scripts]
 peptide-predictors = "peptide_predictors.cli:main"
 
 [dependency-groups]
 dev = [
     "deptry>=0.25.1,<0.26",
+    "diff-cover>=10.4.1,<11",
+    "fgcz-check-tests-structure @ git+https://github.com/fgcz/fgcz_python_project_template.git@0177573d19b5b742b2114162cd722e5fd2d006f5#subdirectory=.ci/check-tests-structure",
+    "pip-audit>=2.10,<3",
+    "pandas>=2.3.3,<3",
     "pre-commit>=4.5,<5",
     "pyarrow-stubs>=20",
     "pyright>=1.1.408,<2",
     "pytest>=9,<10",
     "pytest-cov>=7,<8",
     "ruff==0.16.7",
+    "pandas-stubs>=2.3.3,<3",
 ]
 docs = ["mkdocs-material>=9.7,<10"]
 
@@ -62,12 +72,18 @@ relative_files = true
 source = ["peptide_predictors"]
 
 [tool.coverage.report]
+fail_under = 100
 show_missing = true
 
 [tool.pyright]
 pythonVersion = "3.12"
-include = ["src/peptide_predictors/config.py", "src/peptide_predictors/cli.py", "src/peptide_predictors/ui.py", "src/peptide_predictors/workflow.py"]
+include = ["src", "tests", "scripts"]
 typeCheckingMode = "strict"
+# Optional CPU runtimes have checked-in interfaces in typings/ and are installed in Docker.
+reportMissingModuleSource = false
+stubPath = "typings"
+# Tests exercise private adapters and the public interface.
+executionEnvironments = [{ root = "tests", reportPrivateUsage = false }]
 
 [tool.deptry]
 known_first_party = ["peptide_predictors"]
@@ -88,4 +104,59 @@ testpaths = ["tests"]
 markers = ["models: requires local model weights and corresponding CPU runtimes"]
 
 [tool.ruff.lint]
-select = ["E4", "E7", "E9", "F", "I", "UP", "RUF", "PERF"]
+select = [
+    "F",   # pyflakes
+    "E",   # pycodestyle errors
+    "W",   # pycodestyle warnings
+    "I",   # isort
+    "N",   # pep8-naming
+    "UP",  # pyupgrade
+    "B",   # flake8-bugbear
+    "A",   # flake8-builtins
+    "C4",  # flake8-comprehensions
+    "RUF", # ruff-specific
+    "C90", # mccabe complexity
+    "PL",  # pylint (convention/error/warning/refactor)
+    "SIM", # flake8-simplify
+    "RET", # flake8-return
+    "PTH", # flake8-use-pathlib
+    "PT",  # flake8-pytest-style
+    "TID", # flake8-tidy-imports
+    "TC",  # flake8-type-checking
+    "ARG", # flake8-unused-arguments
+    "EM",  # flake8-errmsg
+    "D",   # pydocstyle
+    "ANN", # flake8-annotations
+    "S",   # flake8-bandit (security)
+]
+ignore = ["ANN401"]
+
+[tool.ruff.lint.mccabe]
+max-complexity = 10
+
+[tool.ruff.lint.pylint]
+max-args = 7
+
+[tool.ruff.lint.pydocstyle]
+convention = "google"
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101", "D", "ANN", "PLR2004", "ARG", "PLC0415"]
+"scripts/**" = ["S603", "S607", "D", "PLR2004", "EM"]
+# Third-party API names and constants are defined by the upstream models.
+"typings/**" = ["N802", "D"]
+"src/peptide_predictors/_koina/**" = ["D", "N", "S101", "PLR2004", "PLR0912", "PLR0913", "PLR0915", "PLR0917", "C901", "PLR0911"]
+# Cyclopts resolves CLI types at runtime and uses parameter names as flags.
+"src/peptide_predictors/cli.py" = ["A002", "TC003"]
+"src/peptide_predictors/library.py" = ["A002"]
+# Runtime imports are lazy so the CLI works without heavyweight model extras.
+"src/peptide_predictors/**" = ["PLC0415"]
+# Scripts outside the package are standalone measurements with optional runtimes.
+"benchmarks/**" = ["D", "ANN", "S101", "S603", "S607", "PLR2004", "PLC0415"]
+
+[tool.ruff.format]
+quote-style = "double"
+
+[tool.check-tests-structure]
+sources_path = "src/peptide_predictors"
+tests_path = "tests"
