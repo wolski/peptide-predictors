@@ -17,7 +17,7 @@ The [quality workflow](https://github.com/wolski/peptide-predictors/actions/work
 
 The offline suite uses synthetic inputs and substitutes the model and Julia calls. It requires 100% line and branch coverage across the Python package and 100% changed-line coverage. The default comparison is local `main`. Set `DIFF_COVER_BASE` to compare with another commit. The distribution check builds a source archive and wheel, then inspects the wheel for the CLI entry point, type marker, model registry, Julia writer and editor assets.
 
-CI also resolves the base package independently with the oldest direct dependencies on Python 3.12 and the latest compatible dependencies on Python 3.14. This matrix tests the Python interface and file contracts. It does not establish compatibility of all optional model runtimes with Python 3.14.
+CI also installs the base package with its `test` extra. It resolves the oldest direct dependencies on Python 3.12 and the latest compatible dependencies on Python 3.14. The AlphaPeptDeep input test uses a real pandas DataFrame and a substitute model. This matrix tests the Python interface and file contracts. It does not establish compatibility of all optional model runtimes with Python 3.14.
 
 The [CPU image workflow](https://github.com/wolski/peptide-predictors/actions/workflows/docker.yml) builds on Linux x86-64 and ARM64. After staging weights, it runs the synthetic FASTA and reuse tests with networking disabled. These include MuMDIA paired Parquet export and Pioneer.jl indexing and reload. Only successful main builds publish the combined image.
 

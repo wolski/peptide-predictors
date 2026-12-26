@@ -75,7 +75,7 @@ jobs:
         # Test the base package without the Python 3.12-only combined model lock.
         run: |
           uv venv --python ${{ matrix.python }}
-          uv pip install --resolution ${{ matrix.resolution }} -e . 'pytest>=9,<10' 'pytest-cov>=7,<8' 'pandas>=2.3.3,<3'
+          uv pip install --resolution ${{ matrix.resolution }} -e '.[test]' 'pytest-cov>=7,<8'
           uv pip check
 
       - name: Run tests with branch coverage

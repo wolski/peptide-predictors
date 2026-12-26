@@ -2739,6 +2739,7 @@ prosit = [
     { name = "tensorflow" },
 ]
 test = [
+    { name = "pandas" },
     { name = "pytest" },
     { name = "ruff" },
 ]
@@ -2777,6 +2778,7 @@ requires-dist = [
     { name = "numpy", specifier = ">=1.26" },
     { name = "numpy", marker = "extra == 'alpha'", specifier = "<2" },
     { name = "pandas", marker = "extra == 'alpha'", specifier = ">=2,<3" },
+    { name = "pandas", marker = "extra == 'test'", specifier = ">=2.3.3,<3" },
     { name = "peptdeep", marker = "extra == 'alpha'", git = "https://github.com/wolski/alphapeptdeep.git?rev=bea6263dd61ea7724e95a586f16424dea7cb0855" },
     { name = "polars", specifier = ">=1.43.2,<2" },
     { name = "protein-fasta", extras = ["cli"], git = "https://github.com/anndata-omics-bridge/protein-fasta.git?rev=9bee310caec351011b8339198f85ddf6eb06a808" },
@@ -2786,7 +2788,7 @@ requires-dist = [
     { name = "pyarrow", marker = "extra == 'alpha'", specifier = ">=23.0.1,<26" },
     { name = "pydantic", specifier = ">=2.10,<3" },
     { name = "pyteomics", specifier = ">=4.7.5,<5" },
-    { name = "pytest", marker = "extra == 'test'", specifier = ">=8" },
+    { name = "pytest", marker = "extra == 'test'", specifier = ">=9,<10" },
     { name = "ruff", marker = "extra == 'test'", specifier = ">=0.12" },
     { name = "tensorflow", marker = "extra == 'prosit'", specifier = ">=2.20,<2.21" },
     { name = "torch", marker = "extra == 'torch'", specifier = ">=2.8" },
