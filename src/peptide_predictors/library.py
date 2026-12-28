@@ -155,7 +155,7 @@ def _fragment_window(cfg: PredictionConfig, low: float | None, high: float | Non
 
 
 def _resolve(  # noqa: PLR0913, PLR0917 - keep existing CLI or adapter parameters
-    config: Path | None,
+    config: Path | PredictionConfig | None,
     engine: Format,
     fast: bool,
     ms2_model: str | None,
@@ -164,7 +164,10 @@ def _resolve(  # noqa: PLR0913, PLR0917 - keep existing CLI or adapter parameter
     min_fr_mz: float | None,
     max_fr_mz: float | None,
 ) -> PredictionConfig:
-    cfg = load_config(config.read_text(encoding="utf-8")) if config else PredictionConfig()
+    if isinstance(config, PredictionConfig):
+        cfg = config.model_copy(deep=True)
+    else:
+        cfg = load_config(config.read_text(encoding="utf-8")) if config else PredictionConfig()
     if not cfg.predictors.rt or not cfg.predictors.ms2:
         msg = "a spectral library requires both RT and MS2 models"
         raise ValueError(msg)

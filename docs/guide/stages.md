@@ -23,7 +23,7 @@ peptide-predictors im prepared im --prepared --model im2deep
 peptide-predictors ms2 prepared ms2 --prepared --model prosit-2025-40ptm
 ```
 
-Each line can be a separate scheduler job with the same read-only input. The commands use model-specific [batch sizes and thread limits](threads.md). Give the scheduler an aggregate CPU and memory budget for all concurrent jobs. Use `library` if you want one command to manage admission and cleanup. Without `--prepared`, the [single-file commands](../api.md#individual-commands) still read and write individual Parquet files.
+Each line can be a separate scheduler job with the same read-only input. When you change the MS2 model, the command resolves its default fragment charges and energy grid again. Explicit settings still need to be compatible with the new model. The commands use model-specific [batch sizes and thread limits](threads.md). Give the scheduler an aggregate CPU and memory budget for all concurrent jobs. Use `library` if you want one command to manage admission and cleanup. Without `--prepared`, the [single-file commands](../api.md#individual-commands) still read and write individual Parquet files.
 
 | Command | Product | Key and meaning |
 | --- | --- | --- |

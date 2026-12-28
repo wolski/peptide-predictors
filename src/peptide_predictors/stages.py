@@ -16,7 +16,7 @@ import polars as pl
 
 from . import artifacts, ce, checkpoint, generation, properties
 from . import prepared as inputs
-from .config import CollisionEnergy, PredictionConfig, capabilities
+from .config import PredictionConfig, capabilities, load_config
 from .library import Engine, _available, _resolve, _set_energy
 from .registry import MODELS
 from .spectral import ORIGINS, Spectra, _scan, checksum, publish
@@ -78,7 +78,8 @@ def prepare(
     shared_cache: Path | None = None,
 ) -> None:
     """Select targets from a protein-fasta digest and retain their origin mappings."""
-    cfg = _resolve(config, "parquet", False, ms2_model, None, prepare_for, None, None)
+    original = load_config(config.read_text(encoding="utf-8")) if config else PredictionConfig()
+    cfg = _resolve(original, "parquet", False, ms2_model, None, prepare_for, None, None)
     digest = inputs.digest(digest_dir, raw=True)
     plan = checkpoint.request(cfg, digest, include_rt=False)
     with _stage(out, "prepared") as record:
@@ -93,6 +94,7 @@ def prepare(
             excluded=excluded,
             digest=digest,
             plan=plan,
+            overrides=original.model_dump(mode="json", exclude_unset=True),
         )
 
 
@@ -105,11 +107,14 @@ def _config(
         msg = f"{task} is disabled in this selection"
         raise ValueError(msg)
     if model and model != predictor.model:
-        predictor.model = model
         if task == "ms2":
-            if cfg.collision_energy.mode != "fixed":
-                cfg.collision_energy = CollisionEnergy()
-            _set_energy(cfg, model, None, capabilities(model, task, cfg.instrument.name))
+            # Reapply the user's settings, never a different model's inferred grid or charges.
+            original = PredictionConfig.model_validate(source["overrides"])
+            cfg = _resolve(
+                original, "parquet", False, model, None, cfg.library.prepare_for, None, None
+            )
+        else:
+            predictor.model = model
     if batch_size is not None:
         cfg.runtime.batch_size = batch_size
     return PredictionConfig.model_validate(cfg.model_dump())

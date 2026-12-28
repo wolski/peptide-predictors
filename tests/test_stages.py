@@ -144,3 +144,21 @@ def test_fixed(tmp_path: Path, dataset: Path) -> None:
     cli.im(src, im, prepared=True)
     stages.assemble(prepared=src, rt=rt, im=im, ms2=raw, out_lib=lib)
     assert "intensity" in pl.read_parquet(lib / "fragments.parquet")
+
+
+def test_ms2_defaults(tmp_path: Path, dataset: Path) -> None:
+    folder = tmp_path / "default"
+    stages.prepare(
+        digest_dir=dataset, out=folder, ms2_model="prosit-2020-hcd", prepare_for=["mumdia"]
+    )
+    source = stages._read(folder, "prepared")
+    cfg = stages._config(source, "ms2", "ms2pip-hcd2021", None)
+    assert cfg.fragments.charges == [1]
+    assert cfg.collision_energy.mode == "fixed"
+    assert cfg.library.prepare_for == ["mumdia"]
+    source["overrides"] = {"fragments": {"charges": [1, 2]}}
+    with pytest.raises(ValueError, match="fragment charge"):
+        stages._config(source, "ms2", "ms2pip-hcd2021", None)
+    grid = [20, 23, 26, 29, 32, 35, 38, 41]
+    source["overrides"] = {"collision_energy": {"mode": "spline", "grid": grid}}
+    assert stages._config(source, "ms2", "unispec", None).collision_energy.grid == grid
