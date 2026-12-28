@@ -289,7 +289,9 @@ def test_duplicate_knots() -> None:
 
 
 @pytest.mark.parametrize("intact", [False, True])
-def test_unispec_shared_grid_matches_independent_energies(intact: bool) -> None:
+def test_unispec_shared_grid_matches_independent_energies(
+    intact: bool, modules: Callable[..., MagicMock]
+) -> None:
     from unittest.mock import MagicMock, patch
 
     from peptide_predictors import core
@@ -297,6 +299,7 @@ def test_unispec_shared_grid_matches_independent_energies(intact: bool) -> None:
     from peptide_predictors.energy import EnergyPredictor, fitter
     from peptide_predictors.torch_models import UniSpec
 
+    modules("torch")
     source = inputs(
         ["PEPTIDEK", "AC[UNIMOD:4]M[UNIMOD:35]PK", "M[UNIMOD:35]PAC[UNIMOD:4]K", "GG"],
         charge=[2, 3, 2, 1],

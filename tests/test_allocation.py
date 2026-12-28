@@ -3,10 +3,39 @@
 # pyright: reportPrivateUsage=false
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+from unittest.mock import Mock
+
 import pytest
 
 from peptide_predictors import allocation, parallelism
 from peptide_predictors.library import _resolve
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+
+@pytest.mark.parametrize(
+    ("membership", "folder", "limit"),
+    [
+        ("0::/pool/job", "pool/job", "memory.max"),
+        ("3:memory:/pool/job", "memory/pool/job", "memory.limit_in_bytes"),
+    ],
+)
+def test_memory_limit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, membership: str, folder: str, limit: str
+) -> None:
+    group = tmp_path / "membership"
+    group.write_text(membership)
+    job = tmp_path / folder
+    job.mkdir(parents=True)
+    paths = parallelism.cgroup_folders(tmp_path, group, "memory")
+    monkeypatch.setattr(parallelism, "cgroup_folders", Mock(return_value=paths))
+    (job / limit).write_text("max")
+    (job.parent / limit).write_text("4096")
+    assert allocation.memory_limit() == 4096
+    (job / limit).write_text("2048")
+    assert allocation.memory_limit() == 2048
 
 
 @pytest.mark.parametrize(

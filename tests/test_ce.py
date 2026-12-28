@@ -18,7 +18,9 @@ from peptide_predictors.energy import fitter
 from peptide_predictors.torch_models import UniSpec
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
     from pathlib import Path
+    from unittest.mock import MagicMock
 
 
 def test_order() -> None:
@@ -28,7 +30,8 @@ def test_order() -> None:
     assert ce.ordered(frame, object(), "always").equals(frame[[1, 2, 0]])
 
 
-def test_unispec(row: dict[str, Any]) -> None:
+def test_unispec(row: dict[str, Any], modules: Callable[..., MagicMock]) -> None:
+    modules("torch")
     adapter = UniSpec()
     source = pa.Table.from_pylist([row])
     rows, peptides = core.validate(source, adapter, 1)
