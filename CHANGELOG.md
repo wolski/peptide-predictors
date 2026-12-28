@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Retry transient model downloads in native CPU image builds and verify the effective batch sizes and collision-energy worker counts in the offline library tests.
+
 - Run one process per collision energy for four-point FASTA libraries. Share target and decoy preparation, retention times, ion mobility and fragment masses. Resume an interrupted fit with `library --resume`.
 - Choose FASTA batch sizes by model and task when `runtime.batch_size` is omitted or null. An integer still overrides all tasks. Standalone prediction still defaults to 128. Load the IM2Deep checkpoint once per run.
 

@@ -10,6 +10,7 @@ import polars as pl
 import pyarrow.parquet as pq
 import pytest
 
+from peptide_predictors.registry import MODELS
 from peptide_predictors.spectral import checksum
 
 pytestmark = pytest.mark.models
@@ -59,6 +60,19 @@ def test_reuse(tmp_path, model, kind, calls, fasta, monkeypatch):
     meta = json.loads((lib / "manifest.json").read_text())
     assert meta["threads"] == report["threads"]
     assert meta["threads"].keys() == meta["models"].keys()
+    assert (
+        meta["batch_sizes"]
+        == report["batch_sizes"]
+        == {task: MODELS[name]["library_batch_size"][task] for task, name in meta["models"].items()}
+    )
+    assert meta["ce_threads"] == report["ce_threads"]
+    if kind == "fitted":
+        assert len(meta["ce_threads"]) == len(meta["timings"]["ce_seconds"]) == calls
+        assert sum(meta["ce_threads"]) == max(calls, meta["threads"]["ms2"])
+        assert meta["reused_ce_indices"] == []
+        assert not Path(str(lib) + ".work").exists()
+    else:
+        assert meta["ce_threads"] == []
     assert meta["collision_energy"]["kind"] == kind
     assert meta["ms2_evaluations_per_precursor"] == calls
     assert meta["targets"] == 3
