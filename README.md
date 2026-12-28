@@ -46,7 +46,7 @@ The default FASTA workflow uses DeepLC for retention time, Altimeter for MS2 spe
 peptide-predictors export --lib mumdia30.library --format mumdia --nce 27 --out-lib mumdia27
 ```
 
-Altimeter predicts the curves directly. For Prosit, AlphaPeptDeep and UniSpec, we fit cubic splines to predictions at [four or eight energies](docs/guide/sampling.md). MS²PIP HCD2021 produces a fixed spectrum. Use `--fast` for one engine and one energy when you can skip the reusable directory.
+Altimeter predicts the curves directly. For Prosit, AlphaPeptDeep and UniSpec, we fit cubic splines to predictions at [four energies by default](docs/guide/sampling.md). Eight energies require an explicit grid. MS²PIP HCD2021 produces a fixed spectrum. Use `--fast` for one engine and one energy when you can skip the reusable directory.
 
 **You supply the collision energy.** Estimating it from observed spectra, searching runs and rescoring matches belong to the downstream analysis.
 

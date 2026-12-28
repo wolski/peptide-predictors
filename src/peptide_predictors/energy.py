@@ -249,14 +249,15 @@ class EnergyPredictor:
         self.open = adapter.open
         self.sort_by_length_above = getattr(adapter, "sort_by_length_above", None)
         self.fields = tuple(k for k in adapter.fields if not (raw and k == "nce"))
-        self.settings = settings
         self.raw = raw
         self.strategy = Fixed()
         self.ranking = "reference"
         if settings.mode == "spline" and "nce" in adapter.fields:
-            self.strategy = (
-                Native() if isinstance(adapter, Altimeter) else Fitted(settings.energies)
-            )
+            if isinstance(adapter, Altimeter):
+                self.strategy = Native()
+            else:
+                settings = settings.model_copy(update={"grid": settings.fit_grid(self.name)})
+                self.strategy = Fitted(settings.energies)
             self.ranking = settings.ranking
         elif pioneer and settings.mode == "auto" and isinstance(adapter, Altimeter):
             self.strategy = Native()
@@ -264,6 +265,7 @@ class EnergyPredictor:
             adapter.retain_splines = self.strategy.kind == "native"
         if self.strategy.kind != "fixed" and isinstance(adapter, (Altimeter, UniSpec)):
             adapter.peak_limit = None
+        self.settings = settings
         self.info: dict[str, Any] = {"kind": self.strategy.kind, "ranking": self.ranking}
         if self.strategy.kind == "fitted" or self.ranking == "area":
             self.info["grid"] = list(settings.energies)

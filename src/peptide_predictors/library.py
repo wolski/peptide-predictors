@@ -23,7 +23,6 @@ from .mumdia import MuMDIA
 from .paired import PAIR_SIZE
 from .parallelism import thread_counts
 from .pioneer import Pioneer
-from .registry import MODELS
 from .spectral import Spectra, checksum, publish
 
 
@@ -131,7 +130,7 @@ def _set_energy(
         cfg.collision_energy = CollisionEnergy(mode="fixed", nce=cfg.instrument.nce)
     else:
         if model != "altimeter":
-            grid = e.grid or list(MODELS[model]["library_sampling"]["grid"])
+            grid = e.fit_grid(model)
             if (grid[0], grid[-1]) != (20, 41):
                 msg = "library fit grid must span NCE 20 to 41 for the shared Altimeter basis"
                 raise ValueError(msg)

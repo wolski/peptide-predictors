@@ -25,7 +25,7 @@ from peptide_predictors import (
     core,
     evaluate_intensity,
 )
-from peptide_predictors.config import DEFAULT_GRID, CollisionEnergy
+from peptide_predictors.config import CollisionEnergy
 from peptide_predictors.energy import EnergyPredictor, Fitted, align
 from peptide_predictors.registry import MODELS, verify
 from peptide_predictors.torch_models import Altimeter, UniSpec
@@ -33,7 +33,8 @@ from peptide_predictors.torch_models import Altimeter, UniSpec
 if TYPE_CHECKING:
     from numpy.typing import NDArray
 
-GRID = DEFAULT_GRID
+# The historical eight-point comparison requires NCE 29 as its fixed control.
+GRID = (20.0, 23.0, 26.0, 29.0, 32.0, 35.0, 38.0, 41.0)
 TEST = (21, 24, 27, 30, 33, 36, 39)
 REFERENCE = 29
 SEED = 1844
@@ -211,7 +212,7 @@ def worker(out: Path, name: str, index: int, parts: int) -> None:
     adapter = _adapter("ms2", name)
     if isinstance(adapter, UniSpec):
         adapter.intact_by = True
-    configured = EnergyPredictor(adapter, CollisionEnergy(mode="spline"))
+    configured = EnergyPredictor(adapter, CollisionEnergy(mode="spline", grid=list(GRID)))
     source = pq.read_table(out / "sample.parquet")
     offsets = np.linspace(0, len(source), parts + 1, dtype=int)
     source = source.slice(int(offsets[index]), int(offsets[index + 1] - offsets[index]))

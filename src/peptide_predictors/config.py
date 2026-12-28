@@ -95,7 +95,7 @@ def _choices(task: str) -> dict[str, Any]:
     return {"enum": [k for k, v in MODELS.items() if task in v["tasks"]]}
 
 
-DEFAULT_GRID = (20.0, 23.0, 26.0, 29.0, 32.0, 35.0, 38.0, 41.0)
+DEFAULT_GRID = (20.0, 26.0, 32.0, 41.0)
 
 
 class CollisionEnergy(Settings):
@@ -113,6 +113,10 @@ class CollisionEnergy(Settings):
     def energies(self) -> tuple[float, ...]:
         """Use the configured sampling grid or the default set of energies."""
         return tuple(self.grid or DEFAULT_GRID)
+
+    def fit_grid(self, model: str) -> list[float]:
+        """Use the model's four sampling energies unless the caller supplies a grid."""
+        return list(self.grid or MODELS[model]["library_sampling"]["grid"])
 
     @model_validator(mode="after")
     def consistent(self) -> Self:

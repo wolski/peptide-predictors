@@ -221,7 +221,6 @@ def test_curve_selection_skips_whole_decoy_batches() -> None:
 
 
 def test_stage4_defaults_and_overrides(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    from peptide_predictors.config import DEFAULT_GRID
     from peptide_predictors.library import _resolve
 
     def resolve(name: str, config: Any = None, fast: bool = False) -> Any:
@@ -244,24 +243,24 @@ def test_stage4_defaults_and_overrides(tmp_path: Path, capsys: pytest.CaptureFix
         "prosit-2026-metamorpheus",
     }
     explicit = tmp_path / "grid.json"
-    explicit.write_text('{"collision_energy":{"mode":"spline","grid":[20,26,35,41]}}')
+    eight = list(range(20, 42, 3))
+    explicit.write_text(json.dumps({"collision_energy": {"mode": "spline", "grid": eight}}))
     for name, spec in fitted.items():
         candidate = spec["four_point_candidate"]
         assert len(candidate) == 4
         assert not set(candidate) & {21, 24, 27, 30, 33, 36, 39}
-        default = candidate if spec["four_point_passed"] else list(DEFAULT_GRID)
-        assert spec["grid"] == resolve(name).grid == default
-        assert resolve(name, explicit).grid == [20, 26, 35, 41]
+        assert spec["grid"] == resolve(name).grid == candidate
+        assert resolve(name, explicit).grid == eight
         assert resolve(name, fast=True).mode == "fixed"
     assert resolve("prosit-2025-ptm2").grid == [20, 26, 34, 41]
-    assert resolve("prosit-2026-metamorpheus").energies == DEFAULT_GRID
+    assert resolve("prosit-2026-metamorpheus").grid == [20, 28, 35, 41]
     fasta = tmp_path / "sample.fasta"
     fasta.write_text(">sp|P1|ONE_HUMAN\nAAAACLDKWGDIEFPPPFGR\n")
     main(["library", "--fasta", str(fasta), "--dry-run", "--ms2-model", "unispec"])
     report = json.loads(capsys.readouterr().out)
     assert report["threads"].keys() == report["models"].keys()
-    assert report["fit_grid"] == list(DEFAULT_GRID)
-    assert report["ms2_evaluations_per_precursor"] == 8
+    assert report["fit_grid"] == [20, 26, 32, 41]
+    assert report["ms2_evaluations_per_precursor"] == 4
 
 
 def test_empty_spectra(tmp_path: Path) -> None:

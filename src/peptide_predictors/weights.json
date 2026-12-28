@@ -42,7 +42,7 @@
       "ms2": {"darwin-arm64": 6, "linux-arm64": 64, "linux-x86_64": 32}
     },
     "library_sampling": {
-      "grid": [20, 23, 26, 29, 32, 35, 38, 41],
+      "grid": [20, 26, 32, 41],
       "four_point_candidate": [20, 26, 32, 41],
       "four_point_passed": false,
       "study": "docs/guide/sampling.md"
@@ -458,7 +458,7 @@
       "im": {"darwin-arm64": 3, "linux-arm64": 2, "linux-x86_64": 1}
     },
     "library_sampling": {
-      "grid": [20, 23, 26, 29, 32, 35, 38, 41],
+      "grid": [20, 26, 32, 41],
       "four_point_candidate": [20, 26, 32, 41],
       "four_point_passed": false,
       "study": "docs/guide/sampling.md"
@@ -507,7 +507,7 @@
       "ms2": {"darwin-arm64": 3, "linux-arm64": 32, "linux-x86_64": 8}
     },
     "library_sampling": {
-      "grid": [20, 23, 26, 29, 32, 35, 38, 41],
+      "grid": [20, 28, 35, 41],
       "four_point_candidate": [20, 28, 35, 41],
       "four_point_passed": false,
       "study": "docs/guide/sampling.md"

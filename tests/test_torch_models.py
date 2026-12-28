@@ -305,7 +305,7 @@ def test_unispec_shared_grid_matches_independent_energies(intact: bool) -> None:
     )
     model = UniSpec()
     model.intact_by = intact
-    grid = DEFAULT_GRID if not intact else (20.0, 28.0, 34.0, 41.0)
+    grid = DEFAULT_GRID if intact else tuple(float(e) for e in range(20, 42, 3))
     energy = EnergyPredictor(model, CollisionEnergy(mode="spline", grid=list(grid)))
     rows, peptides = core.validate(source, energy, 128)
     ids = source["id"]

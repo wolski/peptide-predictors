@@ -1,5 +1,6 @@
 """Batch prediction from Arrow tables and verified local model artifacts."""
 
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -26,10 +27,23 @@ _ADAPTERS = {
 }
 
 
-def _adapter(task: str, name: str, calibration: pa.Table | None = None) -> Any:
+def _adapter(
+    task: str,
+    name: str,
+    calibration: pa.Table | None = None,
+    *,
+    grid: Sequence[float] | None = None,
+) -> Any:
     spec = MODELS.get(name)
+    if grid is not None and not (spec and "library_sampling" in spec):
+        msg = "an explicit fit grid requires a fitted MS2 model"
+        raise ValueError(msg)
     if task == "splines" and spec and task not in spec["tasks"] and "ms2" in spec["tasks"]:
-        return EnergyPredictor(_adapter("ms2", name), CollisionEnergy(mode="spline"), raw=True)
+        return EnergyPredictor(
+            _adapter("ms2", name),
+            CollisionEnergy(mode="spline", grid=None if grid is None else list(grid)),
+            raw=True,
+        )
     if not spec or task not in spec["tasks"]:
         msg = f"unknown model {name!r} for {task}"
         raise ValueError(msg)
@@ -68,9 +82,12 @@ def predict_splines(
     model: str = "altimeter",
     model_dir: str | Path | None = None,
     batch_size: int = 128,
+    grid: Sequence[float] | None = None,
 ) -> pa.Table:
-    """Return native or fitted curves, or one intensity for an energy-independent model."""
-    return run(precursors, _adapter("splines", model), model_dir, batch_size, task="splines")
+    """Return native curves, four-sample fits or fixed spectra. Set grid for other fit energies."""
+    return run(
+        precursors, _adapter("splines", model, grid=grid), model_dir, batch_size, task="splines"
+    )
 
 
 def predict_im(

@@ -149,10 +149,10 @@ function models(form) {
     const message=!cap.nce ? "Always stores one intensity." :
       e.mode==="fixed" || state.library.fast ? "Single-energy library. No curve fit." :
       !sampling ? "Altimeter supplies native curves. The grid controls area ranking." :
-      "Default FASTA library grid · "+sampling.grid.join(", ")+". "+
+      "Default fit grid · "+sampling.grid.join(", ")+". "+
       (e.mode==="spline" ? "Enter comma-separated energies to override. " : "")+
       (sampling.four_point_passed ? "" : "Four points missed the held-out accuracy thresholds. ")+
-      "Raw spline prediction defaults to eight energies.";
+      "Eight energies require an explicit grid.";
     form.append(el("h2","Collision energy"),curves,el("p",message,"help"));
   }
   if (model("rt")==="deeplc") {
@@ -267,7 +267,7 @@ function check() {
   if (e.mode!=="fixed" && e.nce!==null) throw new Error("Explicit collision_energy.nce requires fixed mode");
   if (!c && JSON.stringify(e)!==JSON.stringify(defaults.collision_energy)) throw new Error("Collision energy requires MS2");
   if (e.mode==="spline") {
-    const points=e.grid || defaultGrid;
+    const points=e.grid || inventory[model("ms2")].sampling?.grid || defaultGrid;
     if (points.some((v,k)=>k>0 && v<=points[k-1])) throw new Error("Grid must be strictly increasing");
     if (c?.nce && (points[0]<=c.nce[0] || points.at(-1)>=c.nce[1] || ref<points[0] || ref>points.at(-1))) throw new Error("Check grid range and reference NCE");
   }

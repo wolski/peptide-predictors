@@ -81,28 +81,48 @@ def test_energy_domain_and_selection() -> None:
             ).info["kind"]
             == "fixed"
         )
-        assert _adapter("splines", name).name == name
+        raw = _adapter("splines", name)
+        assert raw.name == name
+        if "library_sampling" in spec:
+            candidate = spec["library_sampling"]["four_point_candidate"]
+            assert active.info["grid"] == raw.info["grid"] == candidate
+            assert len(active.settings.energies) == 4
+            eight = list(range(20, 42, 3))
+            assert list(_adapter("splines", name, grid=eight).strategy.fit.grid) == eight
 
 
-def test_nonnegative_least_squares() -> None:
-    fit = fitter(DEFAULT_GRID)
-    assert fit is fitter(DEFAULT_GRID)
+@pytest.mark.parametrize("grid", [DEFAULT_GRID, tuple(float(e) for e in range(20, 42, 3))])
+def test_nonnegative_least_squares(grid: tuple[float, ...]) -> None:
+    fit = fitter(grid)
+    assert fit is fitter(grid)
     np.testing.assert_array_equal(
         fit.knots, np.load(Path(__file__).with_name("reference.npz"))["alt_knots"]
     )
     expected = np.array([[0.5, 0.1, 0.6, 0.4], [0.0, 0.0, 0.0, 0.0]])
     np.testing.assert_allclose(fit.fit(expected @ fit.design.T), expected, atol=1e-6)
     # First-order optimality on active and inactive columns of the constrained fit.
-    y = np.random.default_rng(24).random((120, 8))
+    y = np.random.default_rng(24).random((120, len(grid)))
     coef = fit.fit(y)
     gradient = (coef @ fit.design.T - y) @ fit.design
     assert coef.min() == 0
     assert gradient.min() > -1e-6
     assert np.max(np.abs(coef * gradient)) < 1e-6
     with pytest.raises(ValueError, match="finite nonnegative"):
-        fit.fit([[1.0, np.nan] * 4])
+        fit.fit([[1.0, np.nan] * (len(grid) // 2)])
     with pytest.raises(ValueError, match="independent"):
         SplineFit((20.0, 20.000001, 20.000002, 40.0))
+
+
+def test_explicit_python_grid(monkeypatch: pytest.MonkeyPatch) -> None:
+    import peptide_predictors as pp
+
+    run = Mock(return_value=pa.table({}))
+    monkeypatch.setattr(pp, "run", run)
+    eight = list(range(20, 42, 3))
+    pp.predict_splines(pa.table({}), model="unispec", grid=eight)
+    assert run.call_args.args[1].info["grid"] == eight
+    with pytest.raises(ValueError, match="fitted MS2"):
+        pp.predict_splines(pa.table({}), model="altimeter", grid=eight)
 
 
 def test_raw_and_pioneer_defaults() -> None:
