@@ -194,15 +194,17 @@ class Fitted:
         """Select a reusable fitter for the requested energy grid."""
         self.fit = fitter(grid)
 
-    def predict(
+    def _sample(
         self,
         adapter: Any,
         infer: Any,
         peptides: Sequence[Peptide],
         rows: Sequence[dict[str, Any]],
         ids: pa.ChunkedArray[Any],
-    ) -> pa.Table:
-        """Align peaks across energies and fit nonnegative coefficients per fragment."""
+    ) -> tuple[pa.Table, NDArray[np.float32]]:
+        """Align peaks by identity or reuse a fixed UniSpec dictionary."""
+        if isinstance(adapter, UniSpec):
+            return adapter.sample_grid(infer, peptides, rows, ids, self.fit.grid)
         first: pa.Table | None = None
         values: list[NDArray[Any]] = []
         for nce in self.fit.grid:
@@ -213,8 +215,19 @@ class Fitted:
                 first = peaks
             values.append(np.asarray(align(first, peaks)["intensity"].to_numpy(), dtype=np.float32))
         # SplineFit requires at least four independent observations.
-        first = cast("pa.Table", first)
-        coef = self.fit.fit(np.column_stack(values))
+        return cast("pa.Table", first), np.column_stack(values)
+
+    def predict(
+        self,
+        adapter: Any,
+        infer: Any,
+        peptides: Sequence[Peptide],
+        rows: Sequence[dict[str, Any]],
+        ids: pa.ChunkedArray[Any],
+    ) -> pa.Table:
+        """Align peaks across energies and fit nonnegative coefficients per fragment."""
+        first, samples = self._sample(adapter, infer, peptides, rows, ids)
+        coef = self.fit.fit(samples)
         ref = np.asarray([r["nce"] for r in rows])
         positions = np.asarray(pc.index_in(first["id"], value_set=ids).to_numpy(), dtype=np.intp)
         basis = _basis(self.fit.knots, ref)

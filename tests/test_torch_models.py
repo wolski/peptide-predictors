@@ -19,6 +19,8 @@ if TYPE_CHECKING:
     from collections.abc import Callable
     from unittest.mock import MagicMock
 
+    from numpy.typing import NDArray
+
 # Only the public-reference tests below require external weights.
 data = np.load(Path(__file__).with_name("reference.npz"), allow_pickle=False)
 
@@ -284,3 +286,67 @@ def test_duplicate_knots() -> None:
 
     with pytest.raises(ValueError, match="strictly increasing"):
         cubic_basis(np.ones((1, 8)), np.ones(1))
+
+
+@pytest.mark.parametrize("intact", [False, True])
+def test_unispec_shared_grid_matches_independent_energies(intact: bool) -> None:
+    from unittest.mock import MagicMock, patch
+
+    from peptide_predictors import core
+    from peptide_predictors.config import DEFAULT_GRID, CollisionEnergy
+    from peptide_predictors.energy import EnergyPredictor, fitter
+    from peptide_predictors.torch_models import UniSpec
+
+    source = inputs(
+        ["PEPTIDEK", "AC[UNIMOD:4]M[UNIMOD:35]PK", "M[UNIMOD:35]PAC[UNIMOD:4]K", "GG"],
+        charge=[2, 3, 2, 1],
+        instrument=["QE", "Lumos", "Elite", "Lumos"],
+        nce=[25.0, 35.0, 25.0, 30.0],
+    )
+    model = UniSpec()
+    model.intact_by = intact
+    grid = DEFAULT_GRID if not intact else (20.0, 28.0, 34.0, 41.0)
+    energy = EnergyPredictor(model, CollisionEnergy(mode="spline", grid=list(grid)))
+    rows, peptides = core.validate(source, energy, 128)
+    ids = source["id"]
+    # Changing rankings, genuine zeros and a base peak outside the retained set.
+    signals = np.random.default_rng(4).random(
+        (len(grid), len(source), model.math.dicsz), dtype=np.float32
+    )
+    signals[:, :, model.math.dictionary["y1"]] = 0
+    signals[:, :, model.math.dictionary["a1"]] = 2
+    features: list[NDArray[np.float32]] = []
+
+    def infer(x: NDArray[np.float32]) -> MagicMock:
+        result = MagicMock()
+        result.numpy.return_value = signals[len(features)]
+        features.append(x.copy())
+        return result
+
+    independent = [
+        model.predict(infer, peptides, [dict(r, nce=nce) for r in rows], ids) for nce in grid
+    ]
+    expected_features = np.stack(features)
+    features.clear()
+    expected = np.column_stack(
+        [np.array(t["intensity"].to_pylist(), dtype=np.float32) for t in independent]
+    )
+    with patch.object(model.math, "grid_layout", wraps=model.math.grid_layout) as layout:
+        first, observed = model.sample_grid(infer, peptides, rows, ids, grid)
+        layout.assert_called_once()
+    np.testing.assert_array_equal(expected_features, np.stack(features))
+    np.testing.assert_array_equal(observed, expected)
+    assert first.select(["id", "annotation", "mz", "instrument"]).equals(
+        independent[0].select(["id", "annotation", "mz", "instrument"])
+    )
+    features.clear()
+    result = energy.predict(infer, peptides, rows, ids)
+    np.testing.assert_array_equal(
+        np.array(result["coefficients"].to_pylist(), dtype=np.float32),
+        fitter(grid).fit(expected),
+    )
+    # A new batch sharing structural masks still needs its own masses and validation.
+    features.clear()
+    signals[-1, 0, 0] = np.nan
+    with pytest.raises(ValueError, match="invalid UniSpec"):
+        energy.predict(infer, peptides, rows, ids)

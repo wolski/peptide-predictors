@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Reuse UniSpec fragment masses and eligibility across collision energies in each spline batch. Each energy still gets its own prediction and normalization.
 - Preserve zero intact b/y intensities when AlphaPeptDeep predicts only modification losses at one collision energy. Validate native channels per precursor and gather fragments by batch.
 
 - Document the shared FASTA workflow and separate MuMDIA and Pioneer.jl integrations. Publish the guides on GitHub Pages.

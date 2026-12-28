@@ -92,6 +92,8 @@ def NCE2eV(nce: float, mz: float, charge: int, instrument: str = "lumos") -> flo
 
 
 class UniSpecMath:
+    minimum_mz = 60
+
     def __init__(self) -> None:
         super().__init__()
         self.output_dtype = None
@@ -133,6 +135,7 @@ class UniSpecMath:
         }
         self.revdictionary = {b: a for a, b in self.dictionary.items()}
         self.dicsz = len(self.dictionary)
+        self._possible: dict[tuple[int, bool, frozenset[str]], NDArray[np.bool_]] = {}
 
         self.seq_channels = len(self.dic) + len(self.mdic)
         self.channels = len(self.dic) + len(self.mdic) + self.chrng + 1
@@ -297,49 +300,56 @@ class UniSpecMath:
          indices of m/z, abundance, or ion arrays
 
         """
-        (seq, mods, _charge, _ev, _nce) = pepinfo
+        seq, mods, *_ = pepinfo
+        names = frozenset(self.mdicum[typ] for _, typ in mods)
+        return self._structural_mask(len(seq), "P" in seq, names, ions) & (masses > self.minimum_mz)
 
-        # modification
-        modlst: list[str] = []
-        if len(mods) > 0:
-            for mod in mods:
-                [_pos, typ] = mod
-                modlst.append(self.mdicum[typ])
-
+    @staticmethod
+    def _structural_mask(
+        length: int, proline: bool, modlst: frozenset[str], ions: Sequence[str]
+    ) -> NDArray[np.bool_]:
         filt: list[bool] = []
         for ion in ions:
-            ext = (
-                len(seq)
-                if ion[0] == "p"
-                else (
-                    int(ion[1:].split("-")[0].split("+")[0].split("^")[0])
-                    if (ion[0] in ["a", "b", "y"])
-                    else 0
-                )
-            )
             a = True
             if "Int" in ion:
-                [start, ext] = [int(j) for j in ion[3:].split("+")[0].split("-")[0].split(">")[:2]]
-                # Do not write if the internal extends beyond length of peptide
-                if (start + ext) >= len(seq):
+                start, ext = (int(j) for j in ion[3:].split("+")[0].split("-")[0].split(">")[:2])
+                if start + ext >= length:
                     a = False
-            if (ion[0] in ["a", "b", "y"]) and (
-                int(ion[1:].split("-")[0].split("+")[0].split("^")[0]) > (len(seq) - 1)
-            ):
-                # Do not write if a/b/y is longer than length-1 of peptide
+            if ion[0] in "aby" and int(ion[1:].split("-")[0].split("+")[0].split("^")[0]) >= length:
                 a = False
-            if ("H3PO4" in ion) & ("Phospho" not in modlst):
-                # Do not write Phospho specific neutrals for non-phosphopeptide
+            if "H3PO4" in ion and "Phospho" not in modlst:
                 a = False
-            if ("CH3SOH" in ion) & ("Oxidation" not in modlst):
+            if "CH3SOH" in ion and "Oxidation" not in modlst:
                 a = False
-            if ("CH2SH" in ion) & ("Carbamidomethyl" not in modlst):
+            if "CH2SH" in ion and "Carbamidomethyl" not in modlst:
                 a = False
-            if ("IPA" in ion) & ("P" not in seq):
+            if "IPA" in ion and not proline:
                 a = False
             filt.append(a)
-        # Qian says all masses must be >60 and <1900
-        return (np.array(filt)) & (masses > 60)
+        return np.array(filt)
+
+    def grid_layout(
+        self, info: Any, indices: Sequence[int] | None
+    ) -> tuple[NDArray[Any], NDArray[Any], NDArray[Any]]:
+        """Order the unranked ion dictionary once for the whole collision-energy grid."""
+        dictionary = list(self.dictionary)
+        columns = np.arange(self.dicsz) if indices is None else np.asarray(indices)
+        labels = np.tile(np.array(dictionary, dtype=object)[columns], (len(info), 1))
+        masses = np.zeros(labels.shape)
+        for i, (seq, mods, charge, _, _) in enumerate(info):
+            # Only the structural mask can be shared across different sequences.
+            # Exact masses still depend on sequence and localized modifications.
+            key = (len(seq), "P" in seq, frozenset(self.mdicum[t] for _, t in mods))
+            if key not in self._possible:
+                self._possible[key] = self._structural_mask(*key, dictionary)
+            possible = self._possible[key][columns]
+            masses[i, possible] = [
+                self.calcmass(seq, charge, mods, label) for label in labels[i, possible]
+            ]
+        self.convert_internal_batch(labels, info)
+        order = np.argsort(labels, axis=1)
+        row = np.arange(len(info))[:, None]
+        return masses[row, order], labels[row, order], columns[order]
 
     def convert_internal_batch(self, ions: NDArray[Any], info: Any) -> None:
         for i, j in enumerate(info):

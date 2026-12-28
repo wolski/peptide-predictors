@@ -21,7 +21,7 @@ from ._koina.unispec import NCE2eV, UniSpecMath
 from .core import OXIDATION, check_charge, check_nce, spectrum
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Generator
+    from collections.abc import Callable, Generator, Sequence
     from pathlib import Path
 
     from numpy.typing import NDArray
@@ -132,22 +132,24 @@ class UniSpec(TorchCPU):
             msg = "unsupported instrument/charge for UniSpec"
             raise ValueError(msg)
 
-    def predict(
-        self,
-        infer: Callable[..., Any],
-        peptides: list[Peptide],
-        rows: list[dict[str, Any]],
-        ids: pa.Array[Any] | pa.ChunkedArray[Any],
-    ) -> pa.Table:
-        """Return the batch predictions in input order as an Arrow table."""
+    def _features(
+        self, peptides: Sequence[Peptide], rows: Sequence[dict[str, Any]]
+    ) -> tuple[
+        list[tuple[str, list[tuple[int, int]], int, float, float]], list[float], NDArray[Any]
+    ]:
         info: list[tuple[str, list[tuple[int, int]], int, float, float]] = []
+        masses: list[float] = []
         for p, r in zip(peptides, rows, strict=True):
             mods = list(p.mods.items())
             z = r["charge"]
             mz = self.math.calcmass(p.sequence, z, mods, "p")
+            masses.append(mz)
             ev = NCE2eV(r["nce"], mz, z, r["instrument"])
             info.append((p.sequence, mods, z, ev, r["nce"]))
-        features = np.stack([self.math.inptsr(item) for item in info])
+        return info, masses, np.stack([self.math.inptsr(item) for item in info])
+
+    @staticmethod
+    def _scores(infer: Callable[..., Any], features: NDArray[Any]) -> NDArray[Any]:
         if sys.platform == "linux" and platform.machine() in {"aarch64", "arm64"}:
             import torch
 
@@ -161,21 +163,67 @@ class UniSpec(TorchCPU):
         if not np.isfinite(raw).all() or (raw.max(axis=1) <= 0).any():
             msg = "invalid UniSpec spectrum"
             raise ValueError(msg)
-        indices = None
-        if self.intact_by and self.peak_limit is None:
-            indices = [
-                i
-                for i, label in enumerate(self.math.dictionary)
-                if re.fullmatch(r"[by]\d+(?:\^\d+)?", label)
-            ]
+        return raw
+
+    def _indices(self) -> list[int] | None:
+        if not self.intact_by or self.peak_limit is not None:
+            return None
+        return [
+            i
+            for i, label in enumerate(self.math.dictionary)
+            if re.fullmatch(r"[by]\d+(?:\^\d+)?", label)
+        ]
+
+    def predict(
+        self,
+        infer: Callable[..., Any],
+        peptides: list[Peptide],
+        rows: list[dict[str, Any]],
+        ids: pa.Array[Any] | pa.ChunkedArray[Any],
+    ) -> pa.Table:
+        """Return the batch predictions in input order as an Arrow table."""
+        info, _, features = self._features(peptides, rows)
+        raw = self._scores(infer, features)
         mz, y, labels = self.math.ToSpec(
-            raw, info, top=self.peak_limit or raw.shape[1], ion_indices=indices
+            raw, info, top=self.peak_limit or raw.shape[1], ion_indices=self._indices()
         )
         result = spectrum(ids, rows, labels, mz, y, y != -1)
         indices = np.nonzero(y != -1)[0]
         return result.append_column(
             "instrument", pa.array([r["instrument"] for r in rows]).take(indices)
         )
+
+    def sample_grid(
+        self,
+        infer: Callable[..., Any],
+        peptides: Sequence[Peptide],
+        rows: Sequence[dict[str, Any]],
+        ids: pa.ChunkedArray[Any],
+        grid: tuple[float, ...],
+    ) -> tuple[pa.Table, NDArray[np.float32]]:
+        """Reuse masses, ion eligibility and annotation order across all fitted energies."""
+        info, masses, features = self._features(peptides, rows)
+        mz, labels, columns = self.math.grid_layout(info, self._indices())
+        valid = mz > self.math.minimum_mz
+        index = np.nonzero(valid)[0]
+        columns = columns[valid]
+        values = np.empty((len(index), len(grid)), dtype=np.float32)
+        for j, nce in enumerate(grid):
+            # The last channel is the only energy-dependent UniSpec feature.
+            features[:, -1, :] = np.array(
+                [
+                    NCE2eV(nce, mz0, r["charge"], r["instrument"]) / 100
+                    for mz0, r in zip(masses, rows, strict=True)
+                ]
+            )[:, None]
+            raw = self._scores(infer, features)
+            raw /= raw.max(axis=1, keepdims=True)
+            values[:, j] = raw[index, columns]
+        signal = np.zeros(mz.shape, dtype=np.float32)
+        signal[valid] = values[:, 0]
+        first = spectrum(ids, list(rows), labels, mz, signal, valid)
+        instrument = pa.array([r["instrument"] for r in rows]).take(index)
+        return first.append_column("instrument", instrument), values
 
 
 def cubic_basis(
