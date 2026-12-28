@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Any, ClassVar
 import numpy as np
 
 from ._koina import fragment_mz, ions, masking, rt
-from .core import OXIDATION, check_charge, check_nce, spectrum
+from .core import OXIDATION, IonLayout, check_charge, check_nce, spectrum
 from .model_runtime import TensorFlowCPU
 
 if TYPE_CHECKING:
@@ -35,6 +35,41 @@ class Prosit(TensorFlowCPU):
         check_charge(row["charge"], 6)
         check_nce(row["nce"])
 
+    def intensities(
+        self, infer: Callable[..., Any], peptides: list[Peptide], rows: list[dict[str, Any]]
+    ) -> NDArray[Any]:
+        """Predict normalized intensities in network column order."""
+        x = np.zeros((len(rows), 30), dtype=np.int32)
+        for j, p in enumerate(peptides):
+            x[j, : len(p.sequence)] = [
+                21 if p.mods.get(i) == OXIDATION else rt.amino_acids[aa]
+                for i, aa in enumerate(p.sequence)
+            ]
+        charge = np.eye(6, dtype=np.float32)[[r["charge"] - 1 for r in rows]]
+        energy = np.array([[r["nce"]] for r in rows], dtype=np.float32) / 100
+        raw = infer(peptides_in=x, precursor_charge_in=charge, collision_energy_in=energy)
+        mask = masking.create_masking(charge, [len(p.sequence) for p in peptides])
+        if not np.isfinite(raw).all():
+            msg = "non-finite Prosit intensity"
+            raise ValueError(msg)
+        return masking.apply_masking(raw, mask)
+
+    def layout(self, peptides: list[Peptide], rows: list[dict[str, Any]]) -> IonLayout:
+        """Map the model's output columns to the common library layout."""
+        seqs: list[str] = []
+        for row in rows:
+            # Signed deltas keep Pyteomics offline, even with an empty UniMod cache.
+            seqs.append(
+                row["peptidoform"]
+                .replace("[UNIMOD:4]", "[+57.021464]")
+                .replace("[UNIMOD:35]", "[+15.994915]")
+            )
+        charge = np.eye(6, dtype=np.float32)[[r["charge"] - 1 for r in rows]]
+        mask = masking.create_masking(charge, [len(p.sequence) for p in peptides])
+        mz = fragment_mz.get_fragments(seqs, [1, 2, 3], ["y", "b"])
+        mz = mz[:, :, :, :29].transpose(0, 3, 1, 2).reshape(-1, 174)
+        return IonLayout(np.broadcast_to(ions.gen_annotation(), mz.shape), mz, np.isfinite(mask))
+
     def predict(
         self,
         infer: Callable[..., Any],
@@ -43,31 +78,9 @@ class Prosit(TensorFlowCPU):
         ids: pa.Array[Any] | pa.ChunkedArray[Any],
     ) -> pa.Table:
         """Return the batch predictions in input order as an Arrow table."""
-        x = np.zeros((len(rows), 30), dtype=np.int32)
-        seqs: list[str] = []
-        for j, p in enumerate(peptides):
-            x[j, : len(p.sequence)] = [
-                21 if p.mods.get(i) == OXIDATION else rt.amino_acids[aa]
-                for i, aa in enumerate(p.sequence)
-            ]
-            # Signed deltas keep Pyteomics offline, even with an empty UniMod cache.
-            seqs.append(
-                rows[j]["peptidoform"]
-                .replace("[UNIMOD:4]", "[+57.021464]")
-                .replace("[UNIMOD:35]", "[+15.994915]")
-            )
-        charge = np.eye(6, dtype=np.float32)[[r["charge"] - 1 for r in rows]]
-        energy = np.array([[r["nce"]] for r in rows], dtype=np.float32) / 100
-        raw = infer(peptides_in=x, precursor_charge_in=charge, collision_energy_in=energy)
-        mask = masking.create_masking(charge, [len(p.sequence) for p in peptides])
-        if not np.isfinite(raw).all():
-            msg = "non-finite Prosit intensity"
-            raise ValueError(msg)
-        y = masking.apply_masking(raw, mask)
-        mz = fragment_mz.get_fragments(seqs, [1, 2, 3], ["y", "b"])
-        mz = mz[:, :, :, :29].transpose(0, 3, 1, 2).reshape(-1, 174)
-        labels = np.broadcast_to(ions.gen_annotation(), y.shape)
-        return spectrum(ids, rows, labels, mz, y, np.isfinite(mask))
+        y = self.intensities(infer, peptides, rows)
+        ions = self.layout(peptides, rows)
+        return spectrum(ids, rows, ions.labels, ions.mz, y, ions.valid)
 
 
 class PrositHCD(Prosit):

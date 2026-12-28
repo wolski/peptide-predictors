@@ -23,6 +23,13 @@ async function test(file, scratch) {
     await page.selectOption("#preset","library");
     assert.equal((await value()).predictors.ms2.model,"altimeter");
     await page.click("[data-page=runtime]");
+    const batch = page.locator('[id="runtime.batch_size"]');
+    assert.equal(await batch.inputValue(),"");
+    await batch.fill("128");
+    assert.equal((await value()).runtime.batch_size,128);
+    await batch.fill("");
+    assert.equal((await value()).runtime.batch_size,null);
+    assert(await save.isEnabled());
     const engine = name=>page.locator('[aria-label="library.prepare_for"] button').getByText(name);
     await engine("pioneer").click();
     await engine("mumdia").click();

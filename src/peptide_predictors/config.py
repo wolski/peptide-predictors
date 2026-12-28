@@ -203,7 +203,10 @@ class Runtime(Settings):
 
     device: Literal["cpu"] = "cpu"
     offline: Literal[True] = True
-    batch_size: PositiveInt = 128
+    batch_size: PositiveInt | None = Field(
+        default=None,
+        description="Automatic uses per-model library batches or 128 for standalone prediction.",
+    )
     threads: PositiveInt | None = Field(
         default=None,
         description=(

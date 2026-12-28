@@ -5,10 +5,33 @@ With `runtime.threads` omitted or set to `null`, the predictor looks up a measur
 Both choices are limited to half the available cores, rounded down with a minimum of one. An eight-core machine uses at most four prediction threads per task. Linux counts physical cores in the process affinity mask and checks visible cgroup v1 and v2 CPU quotas, including parent quotas. macOS uses physical cores. MS²PIP also has an upstream ceiling of 32.
 
 ```json
-{"runtime":{"threads":null,"batch_size":128}}
+{"runtime":{"threads":null,"batch_size":null}}
 ```
 
 Inspect `threads` in the `predict --dry-run` or `library --dry-run` output and in the run manifest. The raw API and individual commands record each count in the Arrow schema metadata. Fitted splines use the underlying MS2 adapter’s setting. The native Altimeter spline API has its own measurement.
+
+## Four collision energies share one CPU budget
+
+For a [four-point FASTA fit](sampling.md#four-process-fasta-builds), `threads.ms2` in the plan is the total MS2 prediction budget. The scheduler divides it among the four energies, assigning any remainder in grid order. For 16 threads, `ce_threads` is `[4,4,4,4]`. For 11 it is `[3,3,3,2]`. Below four, the scheduler runs successive groups of single-threaded workers. With two available threads it starts two energies at a time. Each active worker loads one copy of the model. Allow memory for all active copies.
+
+## Library batch sizes
+
+The `library` command resolves omitted or null `runtime.batch_size` by task. The plan and manifest show the resulting `batch_sizes`. A positive integer overrides every outer batch size, including an explicit 128 from an older configuration. The last batch can be shorter. A model can split a batch internally. Standalone prediction defaults to 128.
+
+| Model family | Task | Rows per library batch |
+|---|---|---:|
+| Chronologer | RT | 2,048 |
+| DeepLC | RT | 4,096 |
+| IM2Deep | IM | 512 |
+| AlphaPeptDeep | RT, IM and MS2 | 1,024 |
+| Prosit 2024 and 2025 iRT models | RT | 512 |
+| Prosit HCD, timsTOF, 2024 and 2025 MS2 models | MS2 | 1,024 |
+| Prosit 2026 MetaMorpheus | MS2 | 64 |
+| UniSpec | MS2 | 256 |
+| Altimeter | MS2 with scalar or native spline output | 500 |
+| MS²PIP HCD2021 | MS2 | 4,096 |
+
+These are starting sizes for local inference. DeepLC keeps its internal CPU batches of 64. IM2Deep loads one checkpoint for the task and reuses it across batches. UniSpec normalizes over the full ion dictionary before gathering the supported fragments. Different batch shapes or CPU thread counts can change floating-point rounding. Set both explicitly when reproducing a run.
 
 ## Recommended counts before applying the local limit
 
@@ -52,4 +75,4 @@ The sweep covered 523 settings. Prosit 2025 40PTM iRT stayed at one on both ARM 
 
 These recommendations reflect the tested CPUs, batch size, libraries and model versions. They are throughput estimates for inference. End-to-end timings also depend on load time, filtering and file formats. Host profiles transfer to other CPUs of the same architecture as a starting point.
 
-The limit applies to each job’s prediction pools. Independent processes, system helper threads, FASTA digestion and export can also use CPU. It does not reserve cores system-wide. The predictor runs model stages sequentially and restores previous environment variables after each stage. TensorFlow uses one inter-operation thread. If a loaded TensorFlow pool has a different size, the next model runs in a separate local process. MS²PIP also uses a separate process to isolate its OpenMP runtime. Each such process loads its model once and handles all its batches.
+The limit applies to each job’s prediction pools. Independent processes, system helper threads, FASTA digestion and export can also use CPU. It does not reserve cores system-wide. RT, optional IM and MS2 run as successive stages. Only the four-point FASTA fit splits MS2 across energies. Each process restores its previous environment after inference. TensorFlow uses one inter-operation thread. If a loaded TensorFlow pool has a different size, the next model runs in a separate local process. MS²PIP also uses a separate process to isolate its OpenMP runtime. Each such process loads its model once and handles all its batches.

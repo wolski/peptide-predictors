@@ -18,7 +18,7 @@ import pyarrow as pa
 from ._koina import rt
 from ._koina.altimeter import FragmentFilter
 from ._koina.unispec import NCE2eV, UniSpecMath
-from .core import OXIDATION, check_charge, check_nce, spectrum
+from .core import OXIDATION, IonLayout, check_charge, check_nce, spectrum
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Generator, Sequence
@@ -192,6 +192,21 @@ class UniSpec(TorchCPU):
         return result.append_column(
             "instrument", pa.array([r["instrument"] for r in rows]).take(indices)
         )
+
+    def layout(self, peptides: list[Peptide], rows: list[dict[str, Any]]) -> IonLayout:
+        """Map the model's output columns to the common library layout."""
+        info, _, _ = self._features(peptides, rows)
+        mz, labels, columns = self.math.grid_layout(info, None)
+        return IonLayout(labels, mz, mz > self.math.minimum_mz, columns)
+
+    def intensities(
+        self, infer: Callable[..., Any], peptides: list[Peptide], rows: list[dict[str, Any]]
+    ) -> NDArray[Any]:
+        """Predict normalized intensities in network column order."""
+        _, _, features = self._features(peptides, rows)
+        raw = self._scores(infer, features)
+        raw /= raw.max(axis=1, keepdims=True)
+        return raw
 
     def sample_grid(
         self,

@@ -22,7 +22,10 @@ def test_editor(
         opened.append(uri)
         return True
 
+    from importlib import metadata
+
     monkeypatch.setattr("webbrowser.open", launch)
+    monkeypatch.setattr(metadata, "distribution", Mock(side_effect=metadata.PackageNotFoundError))
     args = ["config", "ui", "--output", str(out), "--model-dir", str(tmp_path)]
     main([*args, "--no-open"])
     assert Path(capsys.readouterr().out.strip()) == out
@@ -35,6 +38,7 @@ def test_editor(
     data = json.loads(match[1])
     assert set(data["inventory"]) == set(MODELS)
     assert not data["inventory"]["unispec"]["present"]
+    assert not data["inventory"]["deeplc"]["present"]
     assert data["schema"] == PredictionConfig.model_json_schema()
     for config in data["presets"].values():
         assert PredictionConfig.model_validate(config)

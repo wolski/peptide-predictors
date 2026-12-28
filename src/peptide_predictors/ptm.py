@@ -17,7 +17,7 @@ import numpy as np
 import pyarrow as pa
 
 from ._koina import fragment_mz, ions, masking, rt
-from .core import STANDARD_MODS, check_charge, check_nce, spectrum
+from .core import STANDARD_MODS, IonLayout, check_charge, check_nce, spectrum
 from .model_runtime import TensorFlowCPU
 from .registry import MODELS
 
@@ -189,6 +189,31 @@ class PrositPTM(TensorFlowCPU):
                 )
         return features
 
+    def intensities(
+        self, infer: Callable[..., Any], peptides: list[Peptide], rows: list[dict[str, Any]]
+    ) -> NDArray[Any]:
+        """Predict normalized intensities in network column order."""
+        features = self.features(peptides, rows)
+        raw = infer(**features)
+        if not np.isfinite(raw).all():
+            msg = "nonfinite Prosit output"
+            raise ValueError(msg)
+        if self.is_rt:
+            return raw.reshape(-1)
+        mask = masking.create_masking(
+            features["precursor_charge_onehot"], [len(p.sequence) for p in peptides]
+        )
+        return masking.apply_masking(raw, mask)
+
+    def layout(self, peptides: list[Peptide], rows: list[dict[str, Any]]) -> IonLayout:
+        """Map the model's output columns to the common library layout."""
+        mask = masking.create_masking(
+            np.eye(6)[[r["charge"] - 1 for r in rows]], [len(p.sequence) for p in peptides]
+        )
+        mz = fragment_mz.get_fragments([mass_sequence(p) for p in peptides], [1, 2, 3], ["y", "b"])
+        mz = mz[:, :, :, :29].transpose(0, 3, 1, 2).reshape(-1, 174)
+        return IonLayout(np.broadcast_to(ions.gen_annotation(), mz.shape), mz, np.isfinite(mask))
+
     def predict(
         self,
         infer: Callable[..., Any],
@@ -197,22 +222,12 @@ class PrositPTM(TensorFlowCPU):
         ids: pa.Array[Any] | pa.ChunkedArray[Any],
     ) -> pa.Table:
         """Return the batch predictions in input order as an Arrow table."""
-        features = self.features(peptides, rows)
-        raw = infer(**features)
-        if not np.isfinite(raw).all():
-            msg = "nonfinite Prosit output"
-            raise ValueError(msg)
+        y = self.intensities(infer, peptides, rows)
         if self.is_rt:
-            return pa.Table.from_pydict({"id": ids, "rt": raw.reshape(-1)})
-        mask = masking.create_masking(
-            features["precursor_charge_onehot"], [len(p.sequence) for p in peptides]
-        )
-        y = masking.apply_masking(raw, mask)
-        mz = fragment_mz.get_fragments([mass_sequence(p) for p in peptides], [1, 2, 3], ["y", "b"])
-        mz = mz[:, :, :, :29].transpose(0, 3, 1, 2).reshape(-1, 174)
-        valid = np.isfinite(mask)
-        output = spectrum(ids, rows, np.broadcast_to(ions.gen_annotation(), y.shape), mz, y, valid)
-        indices = np.nonzero(valid)[0]
+            return pa.Table.from_pydict({"id": ids, "rt": y})
+        layout = self.layout(peptides, rows)
+        output = spectrum(ids, rows, layout.labels, layout.mz, y, layout.valid)
+        indices = np.nonzero(layout.valid)[0]
         for field in self.fields[2:]:
             output = output.append_column(field, pa.array([r[field] for r in rows]).take(indices))
         return output

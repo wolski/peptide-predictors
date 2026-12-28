@@ -66,7 +66,7 @@ def synthetic(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
     fasta = tmp_path / "synthetic.fasta"
     fasta.write_text(">sp|P1|ONE_HUMAN GN=ABCD\nAAAACLDKWGDIEFPPPFGR\n")
 
-    def properties(table: pa.Table, *args: Any, **kwargs: Any) -> pa.Table:
+    def properties(table: pa.Table) -> pa.Table:
         return pa.Table.from_pydict(
             {
                 "id": table["id"],
@@ -76,7 +76,11 @@ def synthetic(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
             }
         )
 
-    def batches(table: pa.Table, model: Any, *args: Any) -> Iterator[pa.Table]:
+    def batches(frame: pl.DataFrame, model: Any, *args: Any) -> Iterator[pa.Table]:
+        table = frame.to_arrow()
+        if not hasattr(model, "info"):
+            yield properties(table)
+            return
         for key in table["id"].to_pylist():
             rows: list[dict[str, Any]] = []
             for i in range(6):
@@ -102,8 +106,7 @@ def synthetic(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
             yield batch
 
     monkeypatch.setattr(generation, "verify", Mock(return_value=(tmp_path, {})))
-    monkeypatch.setattr(generation.core, "execute", properties)
-    monkeypatch.setattr(generation.core, "predict_batches", batches)
+    monkeypatch.setattr(generation, "_batches", batches)
     return fasta
 
 
@@ -176,3 +179,31 @@ def peaks() -> pl.DataFrame:
             "source_order": [0, 1],
         }
     )
+
+
+@pytest.fixture
+def workers(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    """Execute the actual file protocol with synthetic, energy-specific scores."""
+    from contextlib import nullcontext
+
+    from peptide_predictors import ce, checkpoint
+
+    started: list[int] = []
+
+    def intensities(_infer: Any, _peptides: Any, rows: list[dict[str, Any]]) -> Any:
+        return np.array(
+            [np.linspace(0.0, float(row["nce"]) / 50, 174, dtype=np.float64) for row in rows]
+        )
+
+    def start(cmd: list[str], **kwargs: Any) -> Mock:
+        index = int(cmd[5])
+        assert int(kwargs["env"]["OMP_NUM_THREADS"]) >= 1
+        started.append(index)
+        ce.worker(Path(cmd[3]), Path(cmd[4]), index)
+        return Mock(wait=Mock(return_value=0), poll=Mock(return_value=0))
+
+    adapter = SimpleNamespace(open=nullcontext, intensities=intensities)
+    monkeypatch.setattr(ce, "_adapter", Mock(return_value=adapter))
+    monkeypatch.setattr(checkpoint, "verify", Mock(return_value=(Path(), {})))
+    monkeypatch.setattr(checkpoint, "subprocess", SimpleNamespace(Popen=start, STDOUT=-2))
+    return started

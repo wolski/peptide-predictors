@@ -1,0 +1,130 @@
+"""Check stable layout, raw intensity streams and single-pass spline fitting."""
+
+# pyright: reportPrivateUsage=false, reportUnknownMemberType=false
+from __future__ import annotations
+
+import json
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, Any
+from unittest.mock import Mock
+
+import numpy as np
+import polars as pl
+import pyarrow as pa
+import pytest
+
+from peptide_predictors import ce, core
+from peptide_predictors.energy import fitter
+from peptide_predictors.torch_models import UniSpec
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+
+def test_order() -> None:
+    frame = pl.DataFrame({"peptidoform": ["PEPTIDEK", "AM[UNIMOD:35]K", "AAA"]})
+    assert ce.ordered(frame, object(), "auto") is frame
+    assert ce.ordered(frame, SimpleNamespace(sort_by_length_above=8), "auto") is frame
+    assert ce.ordered(frame, object(), "always").equals(frame[[1, 2, 0]])
+
+
+def test_unispec(row: dict[str, Any]) -> None:
+    adapter = UniSpec()
+    source = pa.Table.from_pylist([row])
+    rows, peptides = core.validate(source, adapter, 1)
+    layout = adapter.layout(peptides, rows)
+    assert layout.columns is not None
+    raw = np.ones((1, adapter.math.dicsz), dtype=np.float32)
+    raw[0, adapter.math.dictionary["a1"]] = 2
+    infer = Mock()
+    infer.return_value.numpy.return_value = raw
+    signal = adapter.intensities(infer, peptides, rows)
+    assert signal[0, adapter.math.dictionary["y1"]] == 0.5
+
+
+def _model(labels: list[str], mass: float = 440.0) -> Mock:
+    def layout(peptides: list[Any], _rows: Any) -> core.IonLayout:
+        ions = np.tile(labels, (len(peptides), 1))
+        return core.IonLayout(ions, np.full(ions.shape, mass), np.ones(ions.shape, dtype=bool))
+
+    return Mock(fields=(), adapter=Mock(layout=layout))
+
+
+def test_layout_errors(tmp_path: Path) -> None:
+    frame = pl.DataFrame({"id": [1], "peptidoform": ["PEPTIDEK"]})
+    with pytest.raises(ValueError, match="unique"):
+        ce.prepare(tmp_path, pl.concat([frame, frame]), None, {})
+    for model, reason in [
+        (_model(["y2", "y2"]), "duplicate"),
+        (_model(["y2"], -1), "mass"),
+        (_model(["a1"]), "no library"),
+    ]:
+        with pytest.raises(ValueError, match=reason):
+            ce._layout(frame.to_arrow(), model, {})
+    inputs, _ = ce._layout(frame.to_arrow(), _model(["b1"]), {})
+    for y, reason in [
+        (np.array([[np.nan]]), "invalid CE"),
+        (np.empty((0, 1)), "predicted spectra"),
+    ]:
+        with pytest.raises(ValueError, match=reason):
+            ce._sample(Mock(intensities=Mock(return_value=y)), None, inputs, 20)
+
+
+def test_merge(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, workers: list[int]) -> None:
+    assert workers == []
+    monkeypatch.setattr(ce, "GROUP", 4)
+    monkeypatch.setattr(ce, "FIT_ROWS", 5)
+    frame = pl.DataFrame({"id": [8, 6, 2, 4, 3], "peptidoform": ["PEPTIDEK"] * 5})
+    grid = [20, 26, 35, 41]
+    meta: dict[str, Any] = {
+        "batch_sizes": {"ms2": 2},
+        "ce_threads": [1] * 4,
+        "timings": {},
+        "excluded": {},
+        "collision_energy": {"grid": grid},
+        "models": {"ms2": "fake"},
+    }
+    ce.prepare(tmp_path, frame, _model(["y1", "a1", "b3"]), meta)
+    assert meta["ce_blocks"] == [[4, 8], [1, 2]]
+    assert meta["excluded"]["unsupported_ions"] == 5
+    (tmp_path / "manifest.json").write_text(json.dumps({"meta": meta}))
+    for i in reversed(range(4)):
+        folder = tmp_path / f"ce-{i:02d}"
+        folder.mkdir()
+        ce.worker(tmp_path, tmp_path, i)
+        assert ce.valid(tmp_path, i, meta)
+        assert not ce.valid(tmp_path, i, {**meta, "collision_energy": {"grid": [1] * 4}})
+        raw = np.fromfile(folder / "values.f32", dtype="<f4")
+        np.testing.assert_allclose(raw, np.tile([0, grid[i] / 50 * 2 / 173], 5))
+    outputs = pl.concat(list(ce.merge(tmp_path, meta.copy())))
+    expected = fitter(tuple(grid)).fit(np.array([[0.0] * 4, np.array(grid) / 50 * 2 / 173]))
+    np.testing.assert_allclose(
+        outputs["coefficients"].to_numpy(), np.tile(expected, (5, 1)), atol=1e-8
+    )
+    assert outputs["spectrum_id"].to_list() == np.repeat(frame["id"].to_numpy(), 2).tolist()
+    assert outputs["source_order"].to_list() == [0, 1] * 5
+    broken = {**meta, "ce_blocks": [[4, 7]]}
+    with pytest.raises(ValueError, match="fragment count"):
+        list(ce.merge(tmp_path, broken))
+    with (tmp_path / "bad").open("wb") as stream, pytest.raises(ValueError, match="shared layout"):
+        ce._write_blocks(
+            tmp_path, stream, broken, Mock(intensities=Mock(return_value=np.ones((2, 3)))), None, 20
+        )
+    with monkeypatch.context() as patch:
+        patch.setattr(ce, "FIT_ROWS", 1)
+        with pytest.raises(ValueError, match="block limit"):
+            list(ce.merge(tmp_path, meta))
+    for f in tmp_path.glob("ce-*/values.f32"):
+        f.write_bytes(b"")
+    with pytest.raises(ValueError, match="truncated"):
+        list(ce.merge(tmp_path, meta))
+
+
+def test_worker_requires_manifest(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import runpy
+    import sys
+
+    monkeypatch.delitem(sys.modules, ce.__name__)
+    monkeypatch.setattr(sys, "argv", [ce.__name__, str(tmp_path), str(tmp_path), "0"])
+    with pytest.raises(FileNotFoundError, match=r"manifest\.json"):
+        runpy.run_module(ce.__name__, run_name="__main__")

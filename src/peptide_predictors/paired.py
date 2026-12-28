@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from abc import ABC, abstractmethod
+from time import perf_counter
 from typing import TYPE_CHECKING, Any
 
 import polars as pl
@@ -121,6 +122,7 @@ class PairedWriter(ABC):
         """Sort selected peaks across batches for native, pair-ordered formats."""
         from contextlib import ExitStack
 
+        started = perf_counter()
         selected = target.parent / "selected.parquet"
         fields = [
             "id",
@@ -188,6 +190,7 @@ class PairedWriter(ABC):
         )
         target.mkdir()
         self.export(dataset, ions, peaks, target, provenance)
+        provenance["export_seconds"] = perf_counter() - started
         (target / "manifest.json").write_text(json.dumps(provenance, indent=2) + "\n")
 
     @abstractmethod

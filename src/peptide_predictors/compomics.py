@@ -155,9 +155,27 @@ class IM2Deep:
     @contextmanager
     def open(path: Path) -> Generator[Callable[..., Any]]:
         """Load the verified checkpoint for the lifetime of the prediction batches."""
-        import im2deep
+        from im2deep import core as native
 
-        yield partial(im2deep.predict, model=path, predict_kwargs=CPU)
+        # IM2Deep 2.0.2 calls load_from_checkpoint inside every public predict().
+        # Keep the same pinned loader, dataset and inference loop for this whole task.
+        ops = native._model_ops
+        model = ops._get_architecture(multi=False).load_from_checkpoint(
+            checkpoint_path=path,
+            config=ops._get_model_config(multi=False),
+            criterion=ops._get_loss_function(multi=False),
+        )
+        model.to("cpu")
+        model.eval()
+
+        def predict(psms: Any) -> Any:
+            data = native.DeepLCDataset.from_psm_list(
+                native.validate_psm_list(psms), add_ccs_features=True
+            )
+            loader = ops.DataLoader(data, batch_size=512, shuffle=False, num_workers=0)
+            return ops._predict_loop(model, loader, "cpu").numpy()
+
+        yield predict
 
     def predict(
         self,

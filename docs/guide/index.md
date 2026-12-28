@@ -64,7 +64,7 @@ peptide-predictors predict precursors.parquet --config config.json --model-dir m
 
 Paths are relative to the current working directory. The target directory must be new. It receives one Parquet file per task, the resolved `config.json` and `manifest.json` with model versions, weight digests, input and output hashes, row counts and exclusions. Output rows retain the original ID type and precursor order. Join to the input on `id`.
 
-The runtime uses a local CPU. `batch_size` defaults to 128. Leave `runtime.threads` at `null` for the [measured per-model CPU settings](threads.md). Positive integer overrides and automatic settings both respect the half-core ceiling. Use `--dry-run` to inspect the resolved counts. `sort_by_length` accepts `auto`, `always` and `never`. Automatic mode sorts AlphaPeptDeep and MS²PIP globally and sorts Prosit 2026 when a sequence exceeds 30 residues.
+The runtime uses a local CPU. Omit `runtime.batch_size` or set it to `null` for [model-specific FASTA batches](threads.md#library-batch-sizes) and 128 rows in standalone prediction. A positive integer sets the batch size for all enabled tasks. Leave `runtime.threads` at `null` for the [measured per-model CPU settings](threads.md). Positive integer overrides and automatic settings both respect the half-core ceiling. Use `--dry-run` to inspect the resolved counts. `sort_by_length` accepts `auto`, `always` and `never`. Automatic mode sorts AlphaPeptDeep and MS²PIP globally and sorts Prosit 2026 when a sequence exceeds 30 residues.
 
 ## Python
 
@@ -128,6 +128,7 @@ Use `peptide-predictors library --fasta proteins.fasta --profile hye --format di
 | `--profile` | Select a digest, including charges and modifications. The HYE profile selects human, yeast and E. coli and excludes `Cont_` entries. It uses trypsin, 7–30 residues, fixed carbamidomethyl C, charges 2 and 3, and precursor m/z 390–1010 |
 | `--config` | Supply prediction JSON. FASTA defaults are DeepLC, Altimeter and IM2Deep with Orbitrap fragment selection. RT and MS2 are required. Model filters can further reduce the digest |
 | `--format` | Choose `diann` (default), `mumdia`, `pioneer` or `parquet` independently of the digest. For example, `--profile mumdia` selects digestion settings and leaves the output format unchanged |
+| `--resume` | [Restart an interrupted four-point fit](sampling.md#resume-an-interrupted-build) using the original arguments |
 | `--out-lib` | Set a new file for DIA-NN or a new directory for MuMDIA, Pioneer or reusable Parquet |
 
 The default digest without a profile uses trypsin, zero missed cleavages, length 7–50, charges 2 and 3 and no automatic modifications. Use the help for charge, neutral mass, peptide length, modification and m/z limits. Supply both charge limits together. Choose a digest compatible with the models. Command-line fragment m/z limits override JSON.
@@ -159,7 +160,7 @@ The reusable format stores ProForma ions, target and decoy roles, pair IDs and s
 | Prosit, AlphaPeptDeep and UniSpec | Fit four coefficients on the shared eight knots using the [model-specific sampling grid](sampling.md) | Predict only the requested NCE |
 | MS²PIP HCD2021 | One spectrum independent of NCE | Same fixed spectrum |
 
-Every fitted model defaults to four samples. Eight samples require an explicit grid. Check the effective grid with `library --dry-run`. NCE 30 is evaluated from the fitted curve without an additional model call. Fits reject extrapolation. Override sampling with any strictly increasing, full-rank grid of at least four points starting at 20 and ending at 41. For example, the following JSON requests eight evaluations and both decoy sets.
+Every fitted model defaults to [four independent energy workers](sampling.md#four-process-fasta-builds). Eight samples require an explicit grid. Check the effective grid with `library --dry-run`. NCE 30 is evaluated from the fitted curve without an additional model call. Fits reject extrapolation. Override sampling with any strictly increasing, full-rank grid of at least four points starting at 20 and ending at 41. For example, the following JSON requests eight evaluations and both decoy sets.
 
 ```json
 {

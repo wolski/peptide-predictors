@@ -12,12 +12,14 @@ import pyarrow as pa
 
 from ._koina.fragment_mz import get_fragments
 from .compomics import validate_mobility
-from .core import check_charge, check_nce, spectrum
+from .core import IonLayout, check_charge, check_nce, spectrum
 from .ptm import mass_sequence
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Generator
     from pathlib import Path
+
+    from numpy.typing import NDArray
 
     from peptide_predictors.core import Peptide
 
@@ -182,14 +184,10 @@ class AlphaMS2(AlphaRT):
 
         return pDeepModel(device="cpu")
 
-    def predict(
-        self,
-        infer: Callable[..., Any],
-        peptides: list[Peptide],
-        rows: list[dict[str, Any]],
-        ids: pa.Array[Any] | pa.ChunkedArray[Any],
-    ) -> pa.Table:
-        """Return the batch predictions in input order as an Arrow table."""
+    def intensities(
+        self, infer: Callable[..., Any], peptides: list[Peptide], rows: list[dict[str, Any]]
+    ) -> NDArray[Any]:
+        """Predict normalized intensities in network column order."""
         df = _data(peptides, rows)
         peaks = infer(df)
         # The model normalizes across intact and modification-loss channels.
@@ -210,7 +208,7 @@ class AlphaMS2(AlphaRT):
         if bad.any():
             i = int(np.flatnonzero(bad)[0])
             msg = (
-                f"invalid or empty AlphaPeptDeep spectrum for id={ids[i].as_py()!r}, "
+                f"invalid or empty AlphaPeptDeep spectrum for id={rows[i]['id']!r}, "
                 f"peptidoform={rows[i]['peptidoform']}, charge={rows[i]['charge']}, "
                 f"NCE={rows[i]['nce']}"
             )
@@ -232,20 +230,34 @@ class AlphaMS2(AlphaRT):
             ],
             axis=1,
         ).reshape(len(rows), 2, 2, n)
-        charges = df["charge"].to_numpy()
+        return y.reshape(len(rows), -1)
+
+    def layout(self, peptides: list[Peptide], rows: list[dict[str, Any]]) -> IonLayout:
+        """Map the model's output columns to the common library layout."""
+        widths = np.array([len(p.sequence) - 1 for p in peptides])
+        n = int(widths.max())
+        inside = np.arange(n) < widths[:, None]
+        charges = np.array([r["charge"] for r in rows])
         allowed = np.arange(1, 3) <= charges[:, None]
-        valid = np.broadcast_to(inside[:, None, None, :] & allowed[:, None, :, None], y.shape)
+        valid = np.broadcast_to(
+            inside[:, None, None, :] & allowed[:, None, :, None], (len(rows), 2, 2, n)
+        )
         labels = np.array([f"{ion}{j + 1}+{k}" for ion in "by" for k in (1, 2) for j in range(n)])
         mz = get_fragments([mass_sequence(p) for p in peptides], [1, 2], ["b", "y"])[:, :, :, :n]
-        shape = (len(rows), -1)
-        out = spectrum(
-            ids,
-            rows,
-            np.broadcast_to(labels, (len(rows), labels.size)),
-            mz.reshape(shape),
-            y.reshape(shape),
-            valid.reshape(shape),
-        )
+        shape = (len(rows), labels.size)
+        return IonLayout(np.broadcast_to(labels, shape), mz.reshape(shape), valid.reshape(shape))
+
+    def predict(
+        self,
+        infer: Callable[..., Any],
+        peptides: list[Peptide],
+        rows: list[dict[str, Any]],
+        ids: pa.Array[Any] | pa.ChunkedArray[Any],
+    ) -> pa.Table:
+        """Return the batch predictions in input order as an Arrow table."""
+        y = self.intensities(infer, peptides, rows)
+        ions = self.layout(peptides, rows)
+        out = spectrum(ids, rows, ions.labels, ions.mz, y, ions.valid)
         return out.append_column(
-            "instrument", pa.array([r["instrument"] for r in rows]).take(np.nonzero(valid)[0])
+            "instrument", pa.array([r["instrument"] for r in rows]).take(np.nonzero(ions.valid)[0])
         )

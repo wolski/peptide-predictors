@@ -239,6 +239,16 @@ def execute(  # noqa: PLR0913 - keep existing CLI or adapter parameters
     return output.replace_schema_metadata(info)
 
 
+@dataclass(frozen=True)
+class IonLayout:
+    """Energy-independent mapping of network columns to annotated fragments."""
+
+    labels: NDArray[Any]
+    mz: NDArray[Any]
+    valid: NDArray[Any]
+    columns: NDArray[Any] | None = None
+
+
 def spectrum(
     ids: pa.Array[Any] | pa.ChunkedArray[Any],
     rows: list[dict[str, Any]],

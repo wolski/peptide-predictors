@@ -144,7 +144,8 @@ def select_precursors(table: pa.Table, cfg: PredictionConfig) -> tuple[pa.Table,
     keep: list[int] = []
     masses: list[float] = []
     excluded: Counter[str] = Counter()
-    for i, row in enumerate(table.select(sorted(fields)).to_pylist()):
+    chunks = table.select(sorted(fields)).to_batches(max_chunksize=10_000)
+    for i, row in enumerate(row for batch in chunks for row in batch.to_pylist()):
         key = row["id"]
         if key in seen or not str(key).strip():
             msg = f"empty or duplicate id at row {i + 1}: {key!r}"
@@ -322,7 +323,7 @@ def predict(
         for task, name in tasks.items()
     }
     ms2 = _setup_ms2(adapters, cfg, filtering, retain_splines)
-    size = cfg.runtime.batch_size
+    size = cfg.runtime.batch_size or 128
     prepared = {k: core.validate(selected, a, size) for k, a in adapters.items()}
     verified = {name: verify(name, model_dir) for name in set(tasks.values())}
     counts = thread_counts(tasks, cfg.runtime.threads)

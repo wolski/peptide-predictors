@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Run one process per collision energy for four-point FASTA libraries. Share target and decoy preparation, retention times, ion mobility and fragment masses. Resume an interrupted fit with `library --resume`.
+- Choose FASTA batch sizes by model and task when `runtime.batch_size` is omitted or null. An integer still overrides all tasks. Standalone prediction still defaults to 128. Load the IM2Deep checkpoint once per run.
+
 - Use four model-specific collision energies for every fitted model across the CLI, editor and Python API. Request eight explicitly in the JSON grid or with the Python `predict_splines(grid=...)` argument.
 
 - Reuse UniSpec fragment masses and eligibility across collision energies in each spline batch. Each energy still gets its own prediction and normalization.

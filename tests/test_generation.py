@@ -97,7 +97,7 @@ def test_calibration_and_fixed_energy(synthetic: Path, tmp_path: Path) -> None:
         export(lib=stored, format="diann", out_lib=tmp_path / "broken.parquet")
 
 
-def test_saved_fitted_grid(synthetic: Path, tmp_path: Path) -> None:
+def test_saved_fitted_grid(synthetic: Path, tmp_path: Path, workers: list[int]) -> None:
     out = tmp_path / "saved"
     library(
         fasta=[synthetic],
@@ -106,6 +106,7 @@ def test_saved_fitted_grid(synthetic: Path, tmp_path: Path) -> None:
         out_lib=out,
         ms2_model="prosit-2020-hcd",
     )
+    assert workers == [0, 1, 2, 3]
     export(lib=out, format="diann", out_lib=tmp_path / "fit.parquet", nce=32)
     manifest = out / "manifest.json"
     corruptions: list[tuple[dict[str, Any], str]] = [
@@ -136,3 +137,20 @@ def test_inconsistent_knots(
             format="parquet",
             out_lib=tmp_path / "saved",
         )
+
+
+def test_batched_runtime(tmp_path: Path) -> None:
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from peptide_predictors import generation
+
+    frame = pl.DataFrame({"id": [0, 1, 2], "peptidoform": ["PEPTIDEK", "AA", "PEPK"]})
+    model = SimpleNamespace(
+        fields=(), open=Mock(return_value=nullcontext()), validate=Mock(), predict=Mock()
+    )
+    outputs = list(generation._batches(frame, model, 2, tmp_path, "always", 1))  # pyright: ignore[reportPrivateUsage]
+    assert len(outputs) == 2
+    model.open.assert_called_once_with(tmp_path)
+    assert [call.args[3].to_pylist() for call in model.predict.call_args_list] == [[1, 2], [0]]

@@ -28,6 +28,31 @@ The eight-point grid is **20, 23, 26, 29, 32, 35, 38, 41**. AlphaPeptDeep missed
 
 Use `--fast` to predict only the requested energy. Altimeter still supplies native curves in a single pass. MS²PIP still supplies a constant spectrum. In Python, omit `grid` for four evaluations or explicitly call `predict_splines(table, model="unispec", grid=[20, 23, 26, 29, 32, 35, 38, 41])`.
 
+## Four-process FASTA builds
+
+1. Digest the input and enumerate precursors once. Filter targets, prepare the requested decoys and assign shared spectrum IDs. Predict RT and optional IM once for each target. Each decoy inherits these values from its target.
+2. Order the unique spectra once. Prepare shared Parquet row groups with batch boundaries, spectrum IDs, output indices, annotations and masses. Keep the b/y candidates supported by the reusable format, including valid zeros.
+3. Start one local process per grid point, subject to the [CPU budget](threads.md#four-collision-energies-share-one-cpu-budget). With Prosit HCD these are NCE 20, 28, 34 and 41. Each process loads its own model once, visits **every batch at its assigned NCE** and writes one Float32 intensity per retained fragment. Each model keeps its own normalization rule.
+4. Wait for all four processes and verify the block counts and checksums. Read the four intensity streams in grid order. Fit the existing nonnegative cubic spline in blocks of complete spectra and save the reusable library. Export evaluates the curve at the requested NCE and applies the engine’s ranking and filtering rules.
+
+The four streams together need 16 bytes per retained fragment, in addition to the shared layout, precursor tables and output. The parent checks available space before launching workers. The check is an estimate. Allow additional space for intermediate files and engine export. The manifest records preparation, RT, IM when enabled, per-energy prediction, worker wall time and fit time. Preparation includes RT and IM. Fit time is part of the merge and save time. Concurrent worker times overlap.
+
+This applies to default and explicit four-point fitted FASTA grids. Explicit longer grids follow the existing in-process fitting loop. Fixed-energy builds, `--fast`, Altimeter, MS²PIP and standalone prediction keep their own execution paths.
+
+## Resume an interrupted build
+
+After preparation, a failed worker leaves its log and the completed energies in a sibling workspace. For a reusable library named `predictions`, look in `predictions.work/ce-*/worker.log`. A direct engine build uses `<out-lib>.library.work`. Run the same command with `--resume`. For example, after a failed four-point Prosit build with staged weights, run
+
+```sh
+peptide-predictors library --fasta proteins.fasta --profile mumdia \
+  --format parquet --prepare-for mumdia --ms2-model prosit-2020-hcd \
+  --out-lib predictions --resume
+```
+
+The parent verifies the FASTA, calibration, settings, effective resource limits, predictor code, producer version, model weights and shared files. It reruns missing or invalid energies. The manifest records reused zero-based grid positions in `reused_ce_indices`. A changed request requires a fresh output. Only one process can own the workspace at a time.
+
+A successful publish removes the workspace. If preparation never finished, start a fresh build. If only export failed, retry with `export --lib` on the published library. This needs neither the FASTA nor the model weights.
+
 ## How the grids were selected
 
 The offline CPU experiment used [revision 0e3fe31](https://github.com/wolski/peptide-predictors/tree/0e3fe31c80c64d8e07790cc1a2bf359d6671a31e) and a frozen HYE precursor table with seed 493117. The earlier exploratory sequences were excluded. Different stripped sequences were reserved for tuning and confirmation. Each panel included unmodified or carbamidomethylated HYE peptides and added oxidized, phosphorylated and lactylated forms where supported. The study covered lengths 7–30, charges 2 and 3, and Lumos HCD settings where applicable.

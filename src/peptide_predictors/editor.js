@@ -203,7 +203,7 @@ function render() {
     }
   }
   if (page==="runtime") {
-    section("Local CPU","Automatic sorting follows each predictor’s batching policy.",
+    section("Local CPU","Leave batch size blank for model-specific library batches or 128 for standalone prediction.",
       fields("runtime",["threads","batch_size","sort_by_length","device","offline"]));
     const mode=select([["regular","Keep reusable library"],["fast","Fast · engine output only"]],
       state.library.fast ? "fast" : "regular",v=>put("library.fast",v==="fast",true));

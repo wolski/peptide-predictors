@@ -176,14 +176,16 @@ def test_optional_compomics_runtimes(
             rt.predict(Mock(return_value=[]), *args)
     dl.calibrate.assert_called_once()
     im = modules("im2deep")
+    predict = im.core._model_ops._predict_loop.return_value.numpy
     model = IM2Deep()
     with model.open(tmp_path) as infer:
-        im.predict.return_value = [0.0]
+        predict.return_value = [0.0]
         with pytest.raises(ValueError, match="CCS"):
             model.predict(infer, *args)
-        im.predict.return_value = [155.0]
+        predict.return_value = [155.0]
         im.ccs2im.return_value = [np.nan]
         with pytest.raises(ValueError, match="inverse mobility"):
             model.predict(infer, *args)
         im.ccs2im.return_value = [0.75]
         assert model.predict(infer, *args)["ccs"][0].as_py() == 155
+    im.core._model_ops._get_architecture.return_value.load_from_checkpoint.assert_called_once()

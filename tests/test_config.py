@@ -14,7 +14,7 @@ def test_partial_json_and_schema() -> None:
     cfg = load_config('{"predictors":{"rt":{"model":"chronologer"}}}')
     assert cfg.predictors.enabled() == {"rt": "chronologer"}
     assert not cfg.fragments.top_n
-    assert cfg.runtime.batch_size == 128
+    assert cfg.runtime.batch_size is None
     assert load_config(cfg.model_dump_json()) == cfg
     assert load_config("{}").predictors.enabled() == {
         "rt": "deeplc",

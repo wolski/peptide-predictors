@@ -13,12 +13,14 @@ import numpy as np
 import pyarrow as pa
 
 from ._koina.fragment_mz import get_fragments
-from .core import check_charge, check_nce, spectrum
+from .core import IonLayout, check_charge, check_nce, spectrum
 from .ptm import METHODS, MODS, NTERM, encode, mass_sequence
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Generator
     from pathlib import Path
+
+    from numpy.typing import NDArray
 
     from peptide_predictors.core import Peptide
 
@@ -139,14 +141,10 @@ class MetaMorpheus:
         with torch.inference_mode():
             yield _load(path)
 
-    def predict(
-        self,
-        infer: Callable[..., Any],
-        peptides: list[Peptide],
-        rows: list[dict[str, Any]],
-        ids: pa.Array[Any] | pa.ChunkedArray[Any],
-    ) -> pa.Table:
-        """Return the batch predictions in input order as an Arrow table."""
+    def intensities(
+        self, infer: Callable[..., Any], peptides: list[Peptide], rows: list[dict[str, Any]]
+    ) -> NDArray[Any]:
+        """Predict normalized intensities in network column order."""
         import torch
 
         lengths = np.array([len(p.sequence) for p in peptides], dtype=np.intp)
@@ -175,13 +173,37 @@ class MetaMorpheus:
         peaks[~valid] = 0
         maxima = peaks.max((1, 2), keepdims=True)
         peaks /= np.where(maxima == 0, 1, maxima)
+        return peaks.reshape(len(rows), -1)
+
+    def layout(self, peptides: list[Peptide], rows: list[dict[str, Any]]) -> IonLayout:
+        """Map the model's output columns to the common library layout."""
+        lengths = np.array([len(p.sequence) for p in peptides], dtype=np.intp)
+        pad = np.maximum(30, ((lengths + 9) // 10) * 10)
+        n = int(pad.max()) - 1
+        charge = np.array([r["charge"] for r in rows])
+        valid = np.logical_and(
+            np.less(np.arange(n)[None, :, None], lengths[:, None, None] - 1),
+            np.less(np.arange(6) % 3, charge[:, None, None]),
+        )
         labels = np.array([f"{a}{i}+{z}" for i in range(1, n + 1) for a in "yb" for z in [1, 2, 3]])
         mz = get_fragments([mass_sequence(p) for p in peptides], [1, 2, 3], ["y", "b"])
         if mz.shape[-1] < n:
             mz = np.pad(mz, ((0, 0), (0, 0), (0, 0), (0, n - mz.shape[-1])))
         mz = mz[:, :, :, :n].transpose(0, 3, 1, 2).reshape(len(rows), -1)
-        y = peaks.reshape(len(rows), -1)
-        out = spectrum(ids, rows, np.broadcast_to(labels, y.shape), mz, y, valid.reshape(y.shape))
+        return IonLayout(np.broadcast_to(labels, mz.shape), mz, valid.reshape(mz.shape))
+
+    def predict(
+        self,
+        infer: Callable[..., Any],
+        peptides: list[Peptide],
+        rows: list[dict[str, Any]],
+        ids: pa.Array[Any] | pa.ChunkedArray[Any],
+    ) -> pa.Table:
+        """Return the batch predictions in input order as an Arrow table."""
+        y = self.intensities(infer, peptides, rows)
+        ions = self.layout(peptides, rows)
+        out = spectrum(ids, rows, ions.labels, ions.mz, y, ions.valid)
         return out.append_column(
-            "fragmentation", pa.array([r["fragmentation"] for r in rows]).take(np.nonzero(valid)[0])
+            "fragmentation",
+            pa.array([r["fragmentation"] for r in rows]).take(np.nonzero(ions.valid)[0]),
         )

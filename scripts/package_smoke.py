@@ -18,6 +18,8 @@ def _verify_wheel(wheel: Path) -> None:
         required = {
             "peptide_predictors/__init__.py",
             "peptide_predictors/cli.py",
+            "peptide_predictors/ce.py",
+            "peptide_predictors/checkpoint.py",
             "peptide_predictors/library.py",
             "peptide_predictors/editor.html",
             "peptide_predictors/editor.css",
