@@ -145,16 +145,60 @@ def test_dataframe_and_native_boundaries(
     with pytest.raises(ValueError, match="instrument"):
         AlphaMS2().validate(peptide, {**row, "instrument": "other"})
 
-    def predict_peaks(frame: Any) -> MagicMock:
+    import pandas as pd
+
+    def predict_peaks(frame: Any) -> Any:
         frame["frag_start_idx"] = 0
         frame["frag_stop_idx"] = 2
-        return data
+        return values
 
     infer.side_effect = predict_peaks
-    values = data.iloc.__getitem__.return_value.__getitem__.return_value.to_numpy
-    values.return_value = np.array([0.25, 0.5])
+    values = pd.DataFrame({f"{ion}_z{z}": [0.25, 0.5] for ion in "by" for z in (1, 2)})
     peaks = AlphaMS2().predict(*args)
     assert peaks["intensity"].to_pylist() == [0.25, 0.5] * 2 + [0.5, 0.25] * 2
-    values.return_value = np.zeros(2)
-    with pytest.raises(ValueError, match="empty b/y"):
+    values.iloc[:, :] = 0
+    with pytest.raises(ValueError, match="empty AlphaPeptDeep"):
         AlphaMS2().predict(*args)
+    values["y_modloss_z2"] = [1.0, 0.0]
+    assert AlphaMS2().predict(*args)["intensity"].to_pylist() == [0.0] * 8
+    values["y_modloss_z2"] = [1.0, np.nan]
+    with pytest.raises(ValueError, match="invalid"):
+        AlphaMS2().predict(*args)
+    values = values.iloc[:1]
+    with pytest.raises(ValueError, match="offsets"):
+        AlphaMS2().predict(*args)
+
+
+def test_loss_only_sample_in_spline(row: dict[str, Any]) -> None:
+    import pandas as pd
+
+    from peptide_predictors.alpha import AlphaMS2
+    from peptide_predictors.config import CollisionEnergy
+    from peptide_predictors.core import Peptide
+    from peptide_predictors.energy import EnergyPredictor, fitter
+
+    grid = (20.0, 28.0, 34.0, 41.0)
+    settings = CollisionEnergy(mode="spline", grid=list(grid))
+    adapter = EnergyPredictor(AlphaMS2(), settings)
+    peptides = [Peptide.parse("AEM[UNIMOD:35]RR"), Peptide.parse("AAK")]
+    rows = [{**row, "charge": 3}, {**row, "id": 19, "charge": 1}]
+    ids = pa.chunked_array([[17, 19]])
+    peaks = pd.DataFrame(np.zeros((6, 5)), columns=["b_z1", "b_z2", "y_z1", "y_z2", "y_modloss_z2"])
+
+    def infer(frame: Any) -> Any:
+        frame["frag_start_idx"] = [0, 4]
+        frame["frag_stop_idx"] = [4, 6]
+        peaks.loc[0, "y_z2"] = float(frame["nce"].iloc[0] > 20)
+        return peaks
+
+    peaks.loc[0, "y_modloss_z2"] = 1.0
+    peaks.loc[4, "b_z1"] = 1.0
+    result = adapter.predict(infer, peptides, rows, ids)
+    assert result["id"].to_pylist() == [17] * 16 + [19] * 4
+    assert result["annotation"].to_pylist()[15:] == ["y4+2", "b1+1", "b2+1", "y1+1", "y2+1"]
+    np.testing.assert_allclose(
+        result["coefficients"][15].as_py(), fitter(grid).fit([[0, 1, 1, 1]])[0]
+    )
+    peaks.loc[0, "y_modloss_z2"] = 0.0
+    with pytest.raises(ValueError, match="empty AlphaPeptDeep"):
+        adapter.predict(infer, peptides, rows, ids)

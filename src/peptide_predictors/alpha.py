@@ -192,20 +192,49 @@ class AlphaMS2(AlphaRT):
         """Return the batch predictions in input order as an Arrow table."""
         df = _data(peptides, rows)
         peaks = infer(df)
-        n = max(len(p.sequence) for p in peptides) - 1
-        y = np.zeros((len(rows), 2, 2, n), np.float32)
-        valid = np.zeros(y.shape, bool)
-        for i, r in enumerate(df.itertuples()):
-            fragments = peaks.iloc[r.frag_start_idx : r.frag_stop_idx]
-            width = r.nAA - 1
-            for j, ion in enumerate("by"):
-                for k in range(min(2, r.charge)):
-                    values = fragments[f"{ion}_z{k + 1}"].to_numpy()
-                    y[i, j, k, :width] = values if ion == "b" else values[::-1]
-                    valid[i, j, k, :width] = True
-        if not np.all(np.max(y, axis=(1, 2, 3)) > 0):
-            msg = "AlphaPeptDeep returned an empty b/y spectrum"
+        # The model normalizes across intact and modification-loss channels.
+        # At one NCE only a loss may be positive. Keep the predicted zero intact
+        # intensities for the fit, without mislabelling losses as intact ions.
+        start = df["frag_start_idx"].to_numpy(dtype=np.intp)
+        stop = df["frag_stop_idx"].to_numpy(dtype=np.intp)
+        widths = df["nAA"].to_numpy(dtype=np.intp) - 1
+        if not np.array_equal(stop - start, widths) or not np.array_equal(
+            np.r_[start, len(peaks)], np.r_[0, stop]
+        ):
+            msg = "invalid AlphaPeptDeep fragment offsets"
             raise ValueError(msg)
+        native = peaks.to_numpy()
+        maximum = np.maximum.reduceat(native.max(axis=1), start)
+        invalid = (~np.isfinite(native) | (native < 0)).any(axis=1)
+        bad = np.logical_or.reduceat(invalid, start) | (maximum <= 0)
+        if bad.any():
+            i = int(np.flatnonzero(bad)[0])
+            msg = (
+                f"invalid or empty AlphaPeptDeep spectrum for id={ids[i].as_py()!r}, "
+                f"peptidoform={rows[i]['peptidoform']}, charge={rows[i]['charge']}, "
+                f"NCE={rows[i]['nce']}"
+            )
+            raise ValueError(msg)
+
+        # Gather each channel once per batch. y ordinals run backwards within
+        # each precursor, including in mixed-length and single-charge batches.
+        n = int(widths.max())
+        offset = np.arange(n)
+        inside = offset < widths[:, None]
+        index = np.where(inside, offset, 0)
+        b = start[:, None] + index
+        y_index = stop[:, None] - 1 - index
+        y = np.stack(
+            [
+                peaks[f"{ion}_z{z}"].to_numpy()[ix]
+                for ion, ix in (("b", b), ("y", y_index))
+                for z in (1, 2)
+            ],
+            axis=1,
+        ).reshape(len(rows), 2, 2, n)
+        charges = df["charge"].to_numpy()
+        allowed = np.arange(1, 3) <= charges[:, None]
+        valid = np.broadcast_to(inside[:, None, None, :] & allowed[:, None, :, None], y.shape)
         labels = np.array([f"{ion}{j + 1}+{k}" for ion in "by" for k in (1, 2) for j in range(n)])
         mz = get_fragments([mass_sequence(p) for p in peptides], [1, 2], ["b", "y"])[:, :, :, :n]
         shape = (len(rows), -1)
