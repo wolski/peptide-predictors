@@ -1,4 +1,4 @@
-"""Offline library contract. Run inside the published CPU image on 38."""
+"""Offline library contract. Run inside the published CPU image with staged weights."""
 
 from __future__ import annotations
 
@@ -58,6 +58,10 @@ def test_reuse(tmp_path, model, kind, calls, fasta, monkeypatch):
     lib = Path(report["library"])
     before = {p.name: checksum(p) for p in lib.iterdir()}
     meta = json.loads((lib / "manifest.json").read_text())
+    assert meta["schedule"]["cores"] >= 1
+    for task in ("rt", "im", "pairing", "assembly"):
+        record = meta["progress"][task]
+        assert record["completed"] == record["total"] > 0
     assert meta["threads"] == report["threads"]
     assert meta["threads"].keys() == meta["models"].keys()
     assert (

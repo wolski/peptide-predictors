@@ -26,13 +26,18 @@ _POOLS = (
 )
 
 
-def _cgroup_folders(root: Path, group: Path) -> set[Path]:
-    v1_roots = (root / "cpu", root / "cpu,cpuacct", root / "cpuacct,cpu")
+def cgroup_folders(root: Path, group: Path, controller: str = "cpu") -> set[Path]:
+    """List visible resource limits for this controller and its ancestors."""
+    v1_roots = (
+        (root / "cpu", root / "cpu,cpuacct", root / "cpuacct,cpu")
+        if controller == "cpu"
+        else (root / controller,)
+    )
     folders = {root, *v1_roots}
     if group.is_file():
         for line in group.read_text().splitlines():
             _, controllers, path = line.split(":", 2)
-            if controllers and "cpu" not in controllers.split(","):
+            if controllers and controller not in controllers.split(","):
                 continue
             relative = Path(path.lstrip("/"))
             if ".." in relative.parts:
@@ -48,7 +53,7 @@ def _quota(root: Path, group: Path) -> int | None:
     limits: list[int] = []
     if not root.is_dir():
         return None
-    for folder in _cgroup_folders(root, group):
+    for folder in cgroup_folders(root, group):
         v2 = folder / "cpu.max"
         v1 = folder / "cpu.cfs_quota_us"
         if v2.is_file():
@@ -92,9 +97,14 @@ def profile() -> str:
     return f"{sys.platform}-{arch}"
 
 
+def library_budget() -> int:
+    """Count physical cores in the process allocation and apply the half-core limit."""
+    return max(1, _cores() // 2)
+
+
 def thread_counts(tasks: dict[str, str], requested: int | None) -> dict[str, int]:
     """Explicit settings also respect the half-core ceiling and backend limits."""
-    budget = max(1, _cores() // 2)
+    budget = library_budget()
     host = profile()
     result: dict[str, int] = {}
     for task, name in tasks.items():

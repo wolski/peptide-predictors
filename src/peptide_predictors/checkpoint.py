@@ -1,4 +1,4 @@
-"""Own the lifetime of a four-energy library build and its restartable outputs."""
+"""Reserve a library workspace and schedule isolated property and energy workers."""
 
 from __future__ import annotations
 
@@ -7,55 +7,31 @@ import hashlib
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from importlib.metadata import version
 from pathlib import Path
-from time import perf_counter
+from threading import current_thread, main_thread
+from time import sleep
 from typing import TYPE_CHECKING, Any
 
-import polars as pl
-
-from . import ce
-from .parallelism import thread_counts
-from .registry import MODELS, verify
-from .spectral import ORIGINS, Spectra, checksum
+from . import artifacts
+from .allocation import resources
+from .spectral import checksum
 
 if TYPE_CHECKING:
     from collections.abc import Generator
 
     from .config import PredictionConfig
 
-_SHARED = (
-    "ions.parquet",
-    "precursors.parquet",
-    "fragments.parquet",
-    *(f"dataset/{k}" for k in ORIGINS),
-)
+
+VERSION = 2
 
 
-def resources(cfg: PredictionConfig) -> dict[str, Any]:
-    """Resolve the same per-task limits for a dry run, new job or restart."""
-    models = cfg.predictors.enabled()
-    counts = thread_counts(models, cfg.runtime.threads)
-    sizes = {
-        task: cfg.runtime.batch_size or MODELS[name]["library_batch_size"][task]
-        for task, name in models.items()
-    }
-    workers = []
-    if (
-        cfg.collision_energy.mode == "spline"
-        and "library_sampling" in MODELS[models["ms2"]]
-        and len(cfg.collision_energy.energies) == ce.POINTS
-    ):
-        share, extra = divmod(counts["ms2"], ce.POINTS)
-        workers = [max(1, share + (i < extra)) for i in range(ce.POINTS)]
-    return {"threads": counts, "batch_sizes": sizes, "ce_threads": workers}
-
-
-def request(cfg: PredictionConfig, fasta: list[Path], args: list[str]) -> dict[str, Any]:
-    """Bind completed work to exact code, weights, source files and settings."""
+def request(cfg: PredictionConfig, digest: dict[str, Any]) -> dict[str, Any]:
+    """Bind restart to code, producer, source data, calibration and resources."""
     package = Path(__file__).parent
     revision = hashlib.sha256()
     files = [*package.rglob("*.py"), package / "weights.json", package / "pioneer.jl"]
@@ -67,11 +43,10 @@ def request(cfg: PredictionConfig, fasta: list[Path], args: list[str]) -> dict[s
     return {
         "code": revision.hexdigest(),
         "producer": version("protein-fasta"),
-        "fasta": [checksum(path) for path in fasta],
+        "digest": artifacts.key(digest),
         "calibration": checksum(Path(ref).expanduser()) if ref else None,
-        "args": args,
         "settings": cfg.model_dump(mode="json", exclude={"output"}),
-        **resources(cfg),
+        **resources(cfg, digest["counts"]["precursors"]),
     }
 
 
@@ -82,7 +57,7 @@ def workspace(stored: Path, resume: bool) -> Generator[Path]:
     if not resume:
         root.mkdir()
     if root.is_symlink() or (resume and not (root / "manifest.json").is_file()):
-        msg = f"missing or unsafe CE workspace: {root}"
+        msg = f"missing or unsafe library workspace: {root}"
         raise ValueError(msg)
     with (root / ".lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -96,40 +71,41 @@ def workspace(stored: Path, resume: bool) -> Generator[Path]:
             shutil.rmtree(root)
 
 
-def seal(root: Path, source: Spectra, identity: dict[str, Any]) -> None:
-    """Commit prepared inputs before starting any child processes."""
-    source.ions.write_parquet(root / "ions.parquet")
-    info = {
+def seal(root: Path, identity: dict[str, Any], meta: dict[str, Any]) -> None:
+    """Seal selection before any property, pairing or energy work."""
+    path = root / "manifest.json"
+    data = {
+        "version": VERSION,
         "request": identity,
-        "meta": source.meta,
-        "files": {name: checksum(root / name) for name in _SHARED},
+        "meta": meta,
+        "targets": checksum(root / "targets.parquet"),
     }
-    tmp = root / "manifest.tmp"
-    tmp.write_text(json.dumps(info, allow_nan=False))
-    (root / "manifest.sha256").write_text(checksum(tmp))
-    tmp.replace(root / "manifest.json")
+    pending = root / "request.partial"
+    artifacts.write(pending, data)
+    artifacts.write(root / "manifest.sha256", checksum(pending))
+    pending.replace(path)
 
 
-def restore(root: Path, identity: dict[str, Any], model_dir: Path | None) -> Spectra:
-    """Verify all prepared files and current weights before reusing any completed CE."""
-    manifest = root / "manifest.json"
-    if checksum(manifest) != (root / "manifest.sha256").read_text():
-        msg = "CE workspace manifest checksum mismatch"
+def restore(root: Path, identity: dict[str, Any], weights: dict[str, Any]) -> dict[str, Any]:
+    """Do not consume stale request or selection records."""
+    info = json.loads((root / "manifest.json").read_text())
+    if info.get("version") != VERSION:
+        msg = "incompatible checkpoint version, use a new library destination"
         raise ValueError(msg)
-    info = json.loads(manifest.read_text())
-    if info["request"] != identity or any(checksum(root / k) != info["files"][k] for k in _SHARED):
-        msg = "CE workspace does not match inputs, settings, revision or layout"
+    if checksum(root / "manifest.json") != json.loads((root / "manifest.sha256").read_text()):
+        msg = "library workspace manifest checksum mismatch"
         raise ValueError(msg)
-    meta = info["meta"]
-    for task, name in meta["models"].items():
-        if verify(name, model_dir)[1] != meta["weights"][task]:
-            msg = "CE workspace weights changed"
-            raise ValueError(msg)
-    return Spectra(root / "dataset", pl.read_parquet(root / "ions.parquet", glob=False), (), meta)
+    if info["request"] != identity or info["targets"] != checksum(root / "targets.parquet"):
+        msg = "workspace does not match inputs, settings or revision"
+        raise ValueError(msg)
+    if info["meta"]["weights"] != weights:
+        msg = "workspace weights changed"
+        raise ValueError(msg)
+    return info["meta"]
 
 
-def _launch(root: Path, path: Path, index: int, count: int) -> subprocess.Popen[bytes]:
-    dest = root / f"ce-{index:02d}"
+def _launch(root: Path, path: Path, task: str, count: int) -> subprocess.Popen[bytes]:
+    dest = root / task
     dest.mkdir(exist_ok=True)
     (dest / "complete.json").unlink(missing_ok=True)
     env = os.environ.copy()
@@ -140,51 +116,93 @@ def _launch(root: Path, path: Path, index: int, count: int) -> subprocess.Popen[
         "VECLIB_MAXIMUM_THREADS",
         "TF_NUM_INTRAOP_THREADS",
         "POLARS_MAX_THREADS",
+        "OMP_THREAD_LIMIT",
     ):
         env[key] = str(count)
     env.update(TF_NUM_INTEROP_THREADS="1", RAYON_NUM_THREADS="1", NUMBA_NUM_THREADS="1")
-    cmd = [sys.executable, "-m", "peptide_predictors.ce", str(root), str(path), str(index)]
+    cmd = [sys.executable, "-m", "peptide_predictors.properties", str(root), str(path), task]
     with (dest / "worker.log").open("ab") as log:
-        return subprocess.Popen(cmd, env=env, stdout=log, stderr=subprocess.STDOUT)  # noqa: S603
+        return subprocess.Popen(  # noqa: S603
+            cmd, env=env, stdout=log, stderr=subprocess.STDOUT, start_new_session=True
+        )
 
 
-def _wave(root: Path, path: Path, ids: list[int], meta: dict[str, Any]) -> None:
-    active: dict[int, subprocess.Popen[bytes]] = {}
-    try:
-        for index in ids:
-            active[index] = _launch(root, path, index, meta["ce_threads"][index])
-        failed = [i for i, proc in active.items() if proc.wait() or not ce.valid(root, i, meta)]
-        if failed:
+def _cancel(_sig: int, _frame: Any) -> None:
+    raise KeyboardInterrupt
+
+
+class Workers:
+    """Admit ready workers against one budget. Keep failures independent."""
+
+    def __init__(self, root: Path, meta: dict[str, Any], paths: dict[str, Path]) -> None:
+        """Own the workers for a single build."""
+        self.root = root
+        self.meta = meta
+        self.paths = paths
+        self.schedule = meta["schedule"]
+        self.pending: dict[str, int] = {}
+        self.active: dict[str, tuple[subprocess.Popen[bytes], int]] = {}
+        self.failed: list[str] = []
+
+    def queue(self, task: str, count: int) -> None:
+        """Enqueue one model instance, with its pool size fixed for its lifetime."""
+        self.pending[task] = count
+        artifacts.Progress(self.root, task, count, 0).report(0, "waiting for CPU or memory")
+
+    def dispatch(self, reserved: int, models: int = 0) -> None:
+        """Never admit more threads than remain after reserving the producer."""
+        for name, (proc, _) in list(self.active.items()):
+            rc = proc.poll()
+            if rc is not None:
+                if rc:
+                    self.failed.append(name)
+                    artifacts.Progress(self.root, name, self.active[name][1], 0).report(0, "failed")
+                del self.active[name]
+        free = self.schedule["cores"] - reserved - sum(n for _, n in self.active.values())
+        ce_free = self.meta["threads"]["ms2"] - sum(
+            n for k, (_, n) in self.active.items() if k.startswith("ce-")
+        )
+        for name, count in list(self.pending.items()):
+            if count > free or len(self.active) + models >= self.schedule["slots"]:
+                continue
+            model = "ms2" if name.startswith("ce-") else name
+            if model == "ms2":
+                if count > ce_free:
+                    continue
+                ce_free -= count
+            proc = _launch(self.root, self.paths[model], name, count)
+            self.active[name] = (proc, count)
+            del self.pending[name]
+            free -= count
+
+    def wait(self, *, energies: bool = False) -> None:
+        """Release the fitting stage as soon as all its own inputs exist."""
+        while any(not energies or k.startswith("ce-") for k in (*self.pending, *self.active)):
+            self.dispatch(0)
+            if self.active:
+                sleep(0.03)
+        if not energies and self.failed:
             msg = (
-                f"CE workers {failed} failed verification. "
-                f"See {root}/ce-*/worker.log and retry with --resume"
+                f"library workers failed verification: {self.failed}. See {self.root}/*/worker.log"
             )
             raise ValueError(msg)
-    finally:
-        for proc in active.values():
-            if proc.poll() is None:
-                proc.kill()
+
+    @contextmanager
+    def running(self) -> Generator[None]:
+        """Tear down complete child process groups on errors and cancellation."""
+        previous = None
+        if current_thread() is main_thread():
+            previous = signal.signal(signal.SIGTERM, _cancel)
+        try:
+            yield
+        except KeyboardInterrupt:
+            artifacts.write(self.root / "cancelled.json", list(self.active))
+            raise
+        finally:
+            if previous is not None:
+                signal.signal(signal.SIGTERM, previous)
+            for proc, _ in self.active.values():
+                if proc.poll() is None:
+                    with suppress(ProcessLookupError):
+                        os.killpg(proc.pid, signal.SIGKILL)
                 proc.wait()
-
-
-def run(root: Path, source: Spectra, path: Path) -> None:
-    """Start only missing energies and expose the fit after the completion barrier."""
-    meta = source.meta
-    pending = [i for i in range(ce.POINTS) if not ce.valid(root, i, meta)]
-    n = sum(block[1] for block in meta["ce_blocks"])
-    # Include the four float32 columns and a conservative reusable output allowance.
-    required = n * (4 * len(pending) + 64)
-    if shutil.disk_usage(root).free < required:
-        msg = f"need {required} free bytes for CE streams and the reusable library"
-        raise OSError(msg)
-    started = perf_counter()
-    width = min(ce.POINTS, meta["threads"]["ms2"])
-    for offset in range(0, len(pending), width):
-        _wave(root, path, pending[offset : offset + width], meta)
-    meta["timings"]["worker_wall_seconds"] = perf_counter() - started
-    meta["timings"]["ce_seconds"] = [
-        json.loads((root / f"ce-{i:02d}" / "complete.json").read_text())["seconds"]
-        for i in range(ce.POINTS)
-    ]
-    meta["reused_ce_indices"] = [i for i in range(ce.POINTS) if i not in pending]
-    source.batches = ce.merge(root, meta)

@@ -128,3 +128,26 @@ def test_worker_requires_manifest(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     monkeypatch.setattr(sys, "argv", [ce.__name__, str(tmp_path), str(tmp_path), "0"])
     with pytest.raises(FileNotFoundError, match=r"manifest\.json"):
         runpy.run_module(ce.__name__, run_name="__main__")
+
+
+def test_protocol(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from peptide_predictors import artifacts
+
+    final = tmp_path / "layout.json"
+
+    def finish(_: float) -> None:
+        artifacts.write(final, {"keys": ["lost"]})
+
+    monkeypatch.setattr(ce, "sleep", finish)
+    with pytest.raises(ValueError, match="missing or inconsistent"):
+        list(ce._blocks(tmp_path))
+    final.unlink()
+    frame = pl.DataFrame({"id": [1], "peptidoform": ["PEPTIDEK"]})
+    ce.prepare(tmp_path, frame, _model(["y1"]), {"excluded": {}, "batch_sizes": {"ms2": 1}})
+    layout = ce.check_layout(tmp_path)
+    artifacts.write(final, {**layout, "spectra": 2})
+    with pytest.raises(ValueError, match="incomplete"):
+        ce.check_layout(tmp_path)
+    (tmp_path / "block-000000/inputs.parquet").write_bytes(b"incomplete")
+    with pytest.raises(ValueError, match="corrupt"):
+        list(ce._blocks(tmp_path))

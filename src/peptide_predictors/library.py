@@ -15,7 +15,7 @@ from typing import Annotated, Any, Literal
 import polars as pl
 from cyclopts import Parameter
 
-from . import checkpoint
+from . import allocation, artifacts, checkpoint, prepared
 from .config import CollisionEnergy, PredictionConfig, capabilities, load_config, preset
 from .core import check_nce
 from .diann import Diann
@@ -24,8 +24,7 @@ from .generation import generate
 from .mumdia import MuMDIA
 from .paired import PAIR_SIZE
 from .pioneer import Pioneer
-from .registry import MODELS, weight_root
-from .spectral import Spectra, checksum, publish
+from .spectral import Spectra, _scan, checksum, publish  # pyright: ignore[reportPrivateUsage]
 
 
 @dataclass(frozen=True)
@@ -311,8 +310,8 @@ def export(  # noqa: PLR0913 - keep existing CLI or adapter parameters
     print(json.dumps({"out_lib": str(out_lib), **report}, indent=2))
 
 
-def _dry_run(args: list[str], cfg: PredictionConfig) -> None:
-    data = json.loads(_producer(*args, "--dry-run"))
+def _dry_run(args: list[str], cfg: PredictionConfig, directory: Path | None) -> None:
+    data = prepared.digest(directory) if directory else json.loads(_producer(*args, "--dry-run"))
     grid = cfg.collision_energy.grid
     model = cfg.predictors.enabled()["ms2"]
     print(
@@ -321,7 +320,7 @@ def _dry_run(args: list[str], cfg: PredictionConfig) -> None:
                 **data,
                 "library": cfg.library.model_dump(),
                 "models": cfg.predictors.enabled(),
-                **checkpoint.resources(cfg),
+                **allocation.resources(cfg, data["counts"]["precursors"]),
                 "nce": cfg.instrument.nce,
                 "fit_grid": grid if model != "altimeter" else None,
                 "ms2_evaluations_per_precursor": len(grid) if grid and model != "altimeter" else 1,
@@ -341,45 +340,51 @@ def _prepare_destination(format: Format, out_lib: Path, fast: bool) -> Path:
     return stored
 
 
-def _build(
+def _build(  # noqa: PLR0913, PLR0917
     cfg: PredictionConfig,
     args: list[str],
-    fasta: list[Path],
     model_dir: Path | None,
     stage: Path,
     stored: Path,
     resume: bool,
+    directory: Path | None,
+    cache: Path | None,
 ) -> Spectra:
-    parallel = bool(checkpoint.resources(cfg)["ce_threads"])
-    with checkpoint.workspace(stored, resume) if parallel else nullcontext(stage) as root:
-        identity = checkpoint.request(cfg, fasta, args) if parallel else {}
-        if resume:
-            source = checkpoint.restore(root, identity, model_dir)
-        else:
-            start = perf_counter()
-            dataset = root / "dataset"
-            digest = json.loads(_producer(*args, "--out", dataset))
-            if not digest["counts"]["precursors"]:
-                msg = "FASTA selection yielded no precursors"
+    with nullcontext(stage) if cfg.library.fast else checkpoint.workspace(stored, resume) as root:
+        dataset = directory or root / "dataset"
+        if directory:
+            digest = prepared.digest(directory)
+        elif resume:
+            digest = prepared.digest(dataset)
+            if json.loads((root / "arguments.json").read_text()) != args:
+                msg = "workspace does not match digestion arguments"
                 raise ValueError(msg)
-            source = generate(dataset, digest, cfg, model_dir, root)
-            source.meta["timings"]["preparation_seconds"] = perf_counter() - start
-            if parallel:
-                checkpoint.seal(root, source, identity)
-        if parallel:
-            model = MODELS[source.meta["models"]["ms2"]]
-            checkpoint.run(root, source, weight_root(model, model_dir) / model["artifact"])
-
+        else:
+            digest = json.loads(_producer(*args, "--out", dataset))
+            prepared.receipt(dataset)
+            artifacts.write(root / "arguments.json", args)
+        if not digest["counts"]["precursors"]:
+            msg = "FASTA selection yielded no precursors"
+            raise ValueError(msg)
+        source = generate(dataset, digest, cfg, model_dir, root, resume, cache)
+        fragments = root / "predicted.parquet"
         if cfg.library.fast:
+            source.batches = _scan(fragments)
             return source
-        source.save(stage / "library")
+        progress = artifacts.Progress(root, "publication", 1, 1)
+        progress.report(0)
+        source.save(stage / "library", fragments)
+        Spectra.read(stage / "library")
         publish(stage / "library", stored)
+        progress.report(1, "complete")
     return Spectra.read(stored)
 
 
 def library(  # noqa: PLR0913 - keep existing CLI or adapter parameters
     *,
-    fasta: list[Path],
+    fasta: list[Path] | None = None,
+    digest_dir: Path | None = None,
+    shared_cache: Path | None = None,
     out_lib: Path | None = None,
     format: Format = "diann",
     digestion: Annotated[Digestion, Parameter(name="*")] = _DEFAULT_DIGESTION,
@@ -400,6 +405,8 @@ def library(  # noqa: PLR0913 - keep existing CLI or adapter parameters
 
     Args:
         fasta: Protein FASTA. Repeat for multiple files.
+        digest_dir: Reuse a verified protein-fasta precursor directory instead of FASTA.
+        shared_cache: Share identical target selections and property tables between libraries.
         digestion: Options forwarded to protein-fasta.
         min_fr_mz: Minimum fragment m/z to retain.
         max_fr_mz: Maximum fragment m/z to retain.
@@ -413,23 +420,26 @@ def library(  # noqa: PLR0913 - keep existing CLI or adapter parameters
         nce: Normalized collision energy for the exported spectrum.
         fast: Direct single-energy build. Skip intermediate persistence.
         prepare_for: Also prepare this engine's decoys. Repeat for multiple engines.
-        resume: Reuse verified inputs and completed CE workers from an interrupted four-point build.
+        resume: Reuse complete predictions from an interrupted persistent build.
         dry_run: Resolve sampling and precursor counts without opening models.
     """
     if not predictor or not gen_spec_lib:
         msg = "library requires prediction and spectral-library generation"
         raise ValueError(msg)
     cfg = _resolve(config, format, fast, ms2_model, nce, prepare_for, min_fr_mz, max_fr_mz)
+    if bool(fasta) == bool(digest_dir) or (digest_dir and digestion.arguments()):
+        msg = "supply either --fasta with digestion options or --digest-dir alone"
+        raise ValueError(msg)
     args = [
         "precursors",
-        *[v for path in fasta for v in ("--fasta", str(path))],
+        *[v for path in fasta or [] for v in ("--fasta", str(path))],
         *digestion.arguments(),
     ]
-    if resume and not checkpoint.resources(cfg)["ce_threads"]:
-        msg = "--resume requires a fitted four-point library"
+    if resume and cfg.library.fast:
+        msg = "--resume requires a persistent library"
         raise ValueError(msg)
     if dry_run:
-        _dry_run(args, cfg)
+        _dry_run(args, cfg, digest_dir)
         return
     if out_lib is None:
         msg = "--out-lib is required"
@@ -440,7 +450,7 @@ def library(  # noqa: PLR0913 - keep existing CLI or adapter parameters
         redirect_stdout(sys.stderr),
     ):
         stage = Path(temp)
-        source = _build(cfg, args, fasta, model_dir, stage, stored, resume)
+        source = _build(cfg, args, model_dir, stage, stored, resume, digest_dir, shared_cache)
         report = source.meta
         if format != "parquet":
             try:

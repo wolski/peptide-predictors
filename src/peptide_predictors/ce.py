@@ -6,11 +6,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+import shutil
 import sys
 from contextlib import ExitStack
-from itertools import chain
 from pathlib import Path
-from time import perf_counter
+from time import perf_counter, sleep
 from typing import TYPE_CHECKING, Any, cast
 
 import numpy as np
@@ -18,13 +18,14 @@ import polars as pl
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from . import _adapter, core  # pyright: ignore[reportPrivateUsage]
+from . import _adapter, artifacts, core  # pyright: ignore[reportPrivateUsage]
+from .allocation import POINTS
 from .energy import fitter
 from .parallelism import apply_torch_threads, thread_scope
 from .spectral import LABEL, candidates, checksum
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Callable, Iterator
     from typing import BinaryIO
 
     from numpy.typing import NDArray
@@ -32,7 +33,6 @@ if TYPE_CHECKING:
 GROUP = 10_000
 BUFFER = 256 * 1024**2
 FIT_ROWS = 250_000
-POINTS = 4
 
 
 def ordered(frame: pl.DataFrame, adapter: Any, policy: str) -> pl.DataFrame:
@@ -102,27 +102,108 @@ def _groups(
     yield pa.concat_tables(inputs), pa.concat_tables(layouts)
 
 
-def prepare(root: Path, frame: pl.DataFrame, model: Any, meta: dict[str, Any]) -> None:
-    """Write paired Parquet row groups, each holding whole inference batches."""
+def prepare(
+    root: Path,
+    frame: pl.DataFrame,
+    model: Any,
+    meta: dict[str, Any],
+    *,
+    dispatch: Callable[[], None] | None = None,
+) -> None:
+    """Publish closed, numbered layout blocks while the prediction workers run."""
     if not len(frame) or frame["id"].n_unique() != len(frame):
         msg = "expected nonempty unique spectrum IDs"
         raise ValueError(msg)
     blocks: list[list[int]] = []
-    groups = _groups(frame, model, meta)
-    first = next(groups)
-    with (
-        pq.ParquetWriter(
-            root / "precursors.parquet", first[0].schema, compression="zstd"
-        ) as precursor,
-        pq.ParquetWriter(
-            root / "fragments.parquet", first[1].schema, compression="zstd"
-        ) as fragment,
-    ):
-        for inputs, peaks in chain([first], groups):
-            precursor.write_table(inputs, row_group_size=len(inputs))
-            fragment.write_table(peaks, row_group_size=len(peaks))
-            blocks.append([len(inputs), len(peaks)])
+    descriptors: list[str] = []
+    progress = artifacts.Progress(
+        root, "layout", meta.get("schedule", {}).get("layout", 1), len(frame)
+    )
+    done = 0
+    total_peaks = 0
+    for idx, (inputs, peaks) in enumerate(_groups(frame, model, meta)):
+        folder = root / f"block-{idx:06d}"
+        folder.mkdir()
+        request = folder / "inputs.parquet"
+        fragments = folder / "fragments.parquet"
+        pq.write_table(inputs, request, compression="zstd")
+        pq.write_table(peaks, fragments, compression="zstd")
+        done += len(inputs)
+        total_peaks += len(peaks)
+        required = total_peaks * 80 * len(frame) // done
+        if shutil.disk_usage(root).free < required:
+            msg = f"need approximately {required} free bytes for streams and fitted library"
+            raise OSError(msg)
+        blocks.append([len(inputs), len(peaks)])
+        block = {
+            "index": idx,
+            "counts": blocks[-1],
+            "inputs": checksum(request),
+            "peaks": checksum(fragments),
+            "total": len(frame),
+        }
+        descriptors.append(artifacts.key(block))
+        artifacts.write(folder / "ready.json", block)
+        progress.report(done)
+        if dispatch is not None:
+            dispatch()
     meta["ce_blocks"] = blocks
+    artifacts.write(
+        root / "layout.json",
+        {
+            "blocks": blocks,
+            "keys": descriptors,
+            "excluded": meta["excluded"],
+            "spectra": len(frame),
+        },
+    )
+    progress.report(done, "complete")
+
+
+def check_layout(root: Path) -> dict[str, Any]:
+    """Verify all indexed blocks before restoring or fitting an MS2 layout."""
+    layout = json.loads((root / "layout.json").read_text())
+    for idx, (counts, key) in enumerate(zip(layout["blocks"], layout["keys"], strict=True)):
+        folder = root / f"block-{idx:06d}"
+        block = json.loads((folder / "ready.json").read_text())
+        if (
+            block["index"] != idx
+            or block["counts"] != counts
+            or artifacts.key(block) != key
+            or block["inputs"] != checksum(folder / "inputs.parquet")
+            or block["peaks"] != checksum(folder / "fragments.parquet")
+        ):
+            msg = f"block {idx} does not match the sealed layout"
+            raise ValueError(msg)
+    if sum(n for n, _ in layout["blocks"]) != layout["spectra"]:
+        msg = "incomplete spectrum layout"
+        raise ValueError(msg)
+    return layout
+
+
+def _blocks(root: Path) -> Iterator[tuple[pa.Table, list[int]]]:
+    keys: list[str] = []
+    while True:
+        folder = root / f"block-{len(keys):06d}"
+        ready = folder / "ready.json"
+        final = root / "layout.json"
+        # Snapshot finality first so a concurrent publish cannot hide the last block.
+        finished = final.exists()
+        if not ready.exists():
+            if not finished:
+                sleep(0.05)
+                continue
+            layout = json.loads(final.read_text())
+            if keys == layout["keys"]:
+                return
+            msg = "missing or inconsistent published input block"
+            raise ValueError(msg)
+        block = json.loads(ready.read_text())
+        if block["index"] != len(keys) or checksum(folder / "inputs.parquet") != block["inputs"]:
+            msg = "corrupt CE input block"
+            raise ValueError(msg)
+        keys.append(artifacts.key(block))
+        yield pq.ParquetFile(folder / "inputs.parquet").read(use_threads=False), block["counts"]
 
 
 def _sample(adapter: Any, infer: Any, batch: pa.Table, nce: float) -> NDArray[np.float32]:
@@ -147,20 +228,28 @@ def _write_blocks(
     root: Path, out: BinaryIO, meta: dict[str, Any], adapter: Any, infer: Any, nce: float
 ) -> list[str]:
     hashes: list[str] = []
-    with pq.ParquetFile(root / "precursors.parquet") as source:
-        for idx, (count, expected) in enumerate(meta["ce_blocks"]):
-            table = source.read_row_group(idx, use_threads=False)
-            start = out.tell()
-            h = hashlib.sha256()
-            for offset in range(0, len(table), meta["batch_sizes"]["ms2"]):
-                chunk = table.slice(offset, meta["batch_sizes"]["ms2"])
-                values = _sample(adapter, infer, chunk, nce)
-                out.write(values)
-                h.update(values)
-            if len(table) != count or out.tell() - start != expected * 4:
-                msg = f"energy block {idx} differs from the shared layout"
-                raise ValueError(msg)
-            hashes.append(h.hexdigest())
+    index = meta["collision_energy"]["grid"].index(nce)
+    progress = artifacts.Progress(root, f"ce-{index:02d}", meta["ce_threads"][index], 0)
+    progress.report(0, "waiting for layout")
+    done = 0
+    for idx, (table, counts) in enumerate(_blocks(root)):
+        count, expected = meta.get("ce_blocks", [])[idx] if "ce_blocks" in meta else counts
+        if not idx:
+            progress.total = json.loads((root / "block-000000/ready.json").read_text())["total"]
+        start = out.tell()
+        h = hashlib.sha256()
+        for offset in range(0, len(table), meta["batch_sizes"]["ms2"]):
+            chunk = table.slice(offset, meta["batch_sizes"]["ms2"])
+            values = _sample(adapter, infer, chunk, nce)
+            out.write(values)
+            h.update(values)
+        if len(table) != count or out.tell() - start != expected * 4:
+            msg = f"energy block {idx} differs from the shared layout"
+            raise ValueError(msg)
+        hashes.append(h.hexdigest())
+        done += len(table)
+        progress.report(done)
+    progress.report(done, "complete")
     return hashes
 
 
@@ -173,6 +262,7 @@ def worker(root: Path, path: Path, index: int) -> None:
     nce = meta["collision_energy"]["grid"][index]
     threads = meta["ce_threads"][index]
     dest = root / f"ce-{index:02d}"
+    artifacts.Progress(root, dest.name, threads, 0).report(0, "loading model")
     adapter = _adapter("ms2", meta["models"]["ms2"])
     with (
         thread_scope(threads),
@@ -186,6 +276,7 @@ def worker(root: Path, path: Path, index: int) -> None:
         "index": index,
         "nce": nce,
         "manifest": checksum(manifest),
+        "layout": checksum(root / "layout.json"),
         "hashes": hashes,
         "seconds": perf_counter() - started,
     }
@@ -203,6 +294,7 @@ def valid(root: Path, index: int, meta: dict[str, Any]) -> bool:
             or record["index"] != index
             or record["nce"] != meta["collision_energy"]["grid"][index]
             or record["manifest"] != checksum(root / "manifest.json")
+            or record["layout"] != checksum(root / "layout.json")
         ):
             return False
         with (dest / "values.f32").open("rb") as stream:
@@ -225,9 +317,17 @@ def merge(root: Path, meta: dict[str, Any]) -> Iterator[pl.DataFrame]:
             stack.enter_context((root / f"ce-{i:02d}" / "values.f32").open("rb"))
             for i in range(POINTS)
         ]
-        source = stack.enter_context(pq.ParquetFile(root / "fragments.parquet"))
+        progress = artifacts.Progress(
+            root,
+            "fit",
+            meta.get("schedule", {}).get("layout", 1),
+            sum(n for _, n in meta["ce_blocks"]),
+        )
+        done = 0
         for idx, (_, count) in enumerate(meta["ce_blocks"]):
-            block = source.read_row_group(idx, use_threads=False)
+            block = pq.ParquetFile(root / f"block-{idx:06d}" / "fragments.parquet").read(
+                use_threads=False
+            )
             if len(block) != count:
                 msg = f"invalid fragment count for block {idx}"
                 raise ValueError(msg)
@@ -251,6 +351,9 @@ def merge(root: Path, meta: dict[str, Any]) -> Iterator[pl.DataFrame]:
                 peaks = cast("pl.DataFrame", pl.from_arrow(block.slice(start, size)))
                 yield candidates(peaks.with_columns(pl.Series("coefficients", coef)))
                 start = stop
+            done += count
+            progress.report(done)
+    progress.report(done, "complete")
     del meta["ce_blocks"]
     meta["timings"]["fit_seconds"] = seconds
     meta["timings"]["merge_and_save_seconds"] = perf_counter() - started

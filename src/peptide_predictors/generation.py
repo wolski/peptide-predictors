@@ -4,6 +4,8 @@
 
 from __future__ import annotations
 
+import json
+import shutil
 from importlib.metadata import version
 from pathlib import Path
 from time import perf_counter
@@ -14,7 +16,16 @@ import polars as pl
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from . import _adapter, ce, checkpoint, core  # pyright: ignore[reportPrivateUsage]
+from . import (  # pyright: ignore[reportPrivateUsage]
+    _adapter,  # pyright: ignore[reportPrivateUsage]
+    allocation,
+    artifacts,
+    ce,
+    checkpoint,
+    core,
+    prepared,
+    properties,
+)
 from .energy import NATIVE_KNOTS, EnergyPredictor
 from .mumdia import MuMDIA
 from .parallelism import apply_torch_threads, thread_scope
@@ -22,7 +33,6 @@ from .pioneer import Pioneer
 from .registry import MODELS, verify
 from .spectral import Spectra, candidates, checksum
 from .torch_models import Altimeter, UniSpec
-from .workflow import select_precursors
 
 if TYPE_CHECKING:
     from collections.abc import Iterator, Sequence
@@ -68,38 +78,212 @@ def _batches(
             yield adapter.predict(infer, peptides, rows, batch["id"])
 
 
-def _properties(
-    ions: pl.DataFrame,
-    selected: pl.DataFrame,
+def _model(cfg: PredictionConfig) -> EnergyPredictor:
+    raw = _adapter("ms2", cfg.predictors.enabled()["ms2"])
+    if isinstance(raw, (Altimeter, UniSpec)):
+        raw.peak_limit = None
+    if isinstance(raw, UniSpec) and cfg.fragments.neutral_losses == [] and cfg.library.fast:
+        raw.intact_by = True
+    return EnergyPredictor(raw, cfg.collision_energy)
+
+
+def _metadata(
     cfg: PredictionConfig,
-    rt: Any,
-    schedule: dict[str, Any],
-    verified: dict[str, tuple[Path, dict[str, str]]],
-    timings: dict[str, float],
-) -> pl.DataFrame:
+    digest: dict[str, Any],
+    request: dict[str, Any],
+    weights: dict[str, Any],
+    ms2: EnergyPredictor,
+) -> dict[str, Any]:
     tasks = cfg.predictors.enabled()
-    properties = {"rt": rt}
-    if "im" in tasks:
-        properties["im"] = _adapter("im", tasks["im"])
-    for task, adapter in properties.items():
-        start = perf_counter()
-        size = schedule["batch_sizes"][task]
-        batches = _batches(
-            selected,
-            adapter,
-            size,
-            verified[task][0],
-            cfg.runtime.sort_by_length,
-            schedule["threads"][task],
-        )
-        result = pa.concat_tables(list(batches))
-        timings[f"{task}_seconds"] = perf_counter() - start
-        cols = ["rt"] if task == "rt" else ["ccs", "predicted_im"]
-        values = cast("pl.DataFrame", pl.from_arrow(result.select(["id", *cols]))).rename(
-            {"id": "pair"}
-        )
-        ions = ions.join(values, on="pair", how="left", validate="m:1", maintain_order="left")
+    source = None
+    if cfg.predictors.rt and cfg.predictors.rt.calibration:
+        source = pq.ParquetFile(Path(cfg.predictors.rt.calibration).expanduser()).read()
+    rt = _adapter("rt", tasks["rt"], source)
+    energy = dict(ms2.info)
+    if energy["kind"] == "fixed":
+        energy["nce"] = cfg.instrument.nce if "nce" in ms2.adapter.fields else None
+    else:
+        energy["knots"] = NATIVE_KNOTS.astype(np.float32).tolist()
+        energy["grid"] = list(cfg.collision_energy.energies)
+    return {
+        "version": version("peptide-predictors"),
+        "protein_fasta_version": version("protein-fasta"),
+        "digest": digest,
+        "settings": request["settings"],
+        "prepared_for": cfg.library.prepare_for,
+        "models": tasks,
+        **{k: request[k] for k in ("threads", "batch_sizes", "schedule", "ce_threads")},
+        "timings": {},
+        "model_versions": {k: MODELS[v]["version"] for k, v in tasks.items()},
+        "weights": weights,
+        "calibration_sha256": request["calibration"],
+        "collision_energy": energy,
+        "rt_scale": rt.metadata["scale"],
+        "mobility": "1/K0" if cfg.predictors.im else "absent",
+        "normalization": "native before engine selection",
+        "candidate_ions": "b/y, intact or H2O/NH3 loss",
+        "ms2_evaluations_per_precursor": len(energy["grid"]) if energy["kind"] == "fitted" else 1,
+    }
+
+
+def _pairs(pool: checkpoint.Workers, cfg: PredictionConfig, targets: pl.DataFrame) -> pl.DataFrame:
+    root = pool.root
+    token = checksum(root / "manifest.json")
+    path = root / "pairs.parquet"
+    progress = artifacts.Progress(root, "pairing", pool.schedule["layout"], len(targets))
+    progress.report(0)
+    if artifacts.verified(root, "pairs", token):
+        ions = pl.read_parquet(path, glob=False)
+    else:
+        ions = identities(targets, cfg.library.prepare_for, root)
+        ions.write_parquet(path)
+        artifacts.complete(root, "pairs", token)
+    progress.report(len(targets), "complete")
+    pool.meta["decoys"] = len(ions) - len(targets)
+    pool.meta["unique_spectra"] = ions["spectrum_id"].n_unique()
     return ions
+
+
+def _single(
+    pool: checkpoint.Workers, unique: pl.DataFrame, model: EnergyPredictor
+) -> Iterator[pl.DataFrame]:
+    meta = pool.meta
+    progress = artifacts.Progress(pool.root, "ms2", meta["threads"]["ms2"], len(unique))
+    progress.report(0, "loading model")
+    done = 0
+    for result in _batches(
+        unique,
+        model,
+        meta["batch_sizes"]["ms2"],
+        pool.paths["ms2"],
+        meta["settings"]["runtime"]["sort_by_length"],
+        progress.threads,
+    ):
+        frame = cast("pl.DataFrame", pl.from_arrow(result))
+        if (
+            "knots" in frame
+            and not (frame["knots"].to_numpy() == np.array(meta["collision_energy"]["knots"])).all()
+        ):
+            msg = "expected shared native Altimeter knots"
+            raise ValueError(msg)
+        retained = candidates(frame)
+        excluded = meta["excluded"]
+        excluded["unsupported_ions"] = (
+            excluded.get("unsupported_ions", 0) + len(frame) - len(retained)
+        )
+        done += frame["id"].n_unique()
+        progress.report(done)
+        yield retained
+    progress.report(done, "complete")
+
+
+def _resume_layout(root: Path, meta: dict[str, Any]) -> list[int]:
+    if not (root / "layout.json").exists():
+        for path in root.glob("block-*"):
+            shutil.rmtree(path)
+        return []
+    layout = ce.check_layout(root)
+    meta["ce_blocks"] = layout["blocks"]
+    meta["excluded"] = layout["excluded"]
+    return [i for i in range(allocation.POINTS) if ce.valid(root, i, meta)]
+
+
+def _fit_inputs(pool: checkpoint.Workers, unique: pl.DataFrame, model: EnergyPredictor) -> None:
+    meta, root = pool.meta, pool.root
+    if "ce_blocks" not in meta:
+        ordered = ce.ordered(unique, model, meta["settings"]["runtime"]["sort_by_length"])
+        ce.prepare(
+            root,
+            ordered.select("id", "peptidoform", *model.fields),
+            model,
+            meta,
+            dispatch=lambda: pool.dispatch(pool.schedule["layout"]),
+        )
+        ce.check_layout(root)
+    pool.wait(energies=True)
+    invalid = [i for i in range(allocation.POINTS) if not ce.valid(root, i, meta)]
+    if invalid:
+        pool.wait()
+        msg = f"CE workers {invalid} failed verification. See {root}/ce-*/worker.log"
+        raise ValueError(msg)
+    meta["timings"]["ce_seconds"] = [
+        json.loads((root / f"ce-{i:02d}" / "complete.json").read_text())["seconds"]
+        for i in range(allocation.POINTS)
+    ]
+
+
+def _fragments(pool: checkpoint.Workers, source: Spectra, model: EnergyPredictor) -> None:
+    meta, root = pool.meta, pool.root
+    cfg = meta["settings"]["instrument"]
+    unique = source.ions.filter(pl.col("id") == pl.col("spectrum_id")).with_columns(
+        pl.lit(cfg["name"]).alias("instrument"),
+        pl.lit(cfg["fragmentation"]).alias("fragmentation"),
+        pl.lit(cfg["nce"]).alias("nce"),
+    )
+    hashes = [checksum(root / "manifest.json"), checksum(root / "pairs.parquet")]
+    if meta["ce_threads"]:
+        _fit_inputs(pool, unique, model)
+        hashes.extend(
+            checksum(root / f"ce-{i:02d}" / "complete.json") for i in range(allocation.POINTS)
+        )
+    token = artifacts.key(hashes)
+    prior = artifacts.verified(root, "predicted", token)
+    if prior:
+        meta["timings"].update(prior["timings"])
+        meta["excluded"] = prior["excluded"]
+        meta.pop("ce_blocks", None)
+        return
+    source.batches = ce.merge(root, meta) if meta["ce_threads"] else _single(pool, unique, model)
+    tmp = root / "predicted.partial"
+    source.write_fragments(tmp)
+    tmp.replace(root / "predicted.parquet")
+    artifacts.complete(
+        root,
+        "predicted",
+        token,
+        excluded=meta["excluded"],
+        timings={
+            k: v
+            for k, v in meta["timings"].items()
+            if k in ("fit_seconds", "merge_and_save_seconds")
+        },
+    )
+
+
+def _execute(
+    pool: checkpoint.Workers,
+    dataset: Path,
+    cfg: PredictionConfig,
+    targets: pl.DataFrame,
+    model: EnergyPredictor,
+) -> Spectra:
+    root, meta = pool.root, pool.meta
+    start = perf_counter()
+    (root / "cancelled.json").unlink(missing_ok=True)
+    properties.enqueue(pool)
+    if meta["ce_threads"]:
+        reused = _resume_layout(root, meta)
+        meta["reused_ce_indices"] = reused
+        for i, width in enumerate(meta["ce_threads"]):
+            if i not in reused:
+                pool.queue(f"ce-{i:02d}", width)
+        pool.dispatch(pool.schedule["layout"])
+    else:
+        pool.dispatch(max(meta["threads"]["ms2"], pool.schedule["layout"]), models=1)
+    ions = _pairs(pool, cfg, targets)
+    source = Spectra(dataset, ions, (), meta)
+    meta["timings"]["preparation_seconds"] = perf_counter() - start
+    _fragments(pool, source, model)
+    pool.wait()
+    meta["timings"]["worker_wall_seconds"] = perf_counter() - start
+    progress = artifacts.Progress(root, "assembly", pool.schedule["layout"], len(ions))
+    progress.report(0)
+    source.ions = properties.attach(pool, ions)
+    progress.report(len(ions), "complete")
+    meta["progress"] = {
+        p.name.split(".")[0]: json.loads(p.read_text()) for p in root.glob("*.progress.json")
+    }
+    return source
 
 
 def generate(
@@ -107,91 +291,24 @@ def generate(
     digest: dict[str, Any],
     cfg: PredictionConfig,
     model_dir: Path | None,
-    stage: Path,
+    root: Path,
+    resume: bool = False,
+    cache: Path | None = None,
 ) -> Spectra:
-    """Prepare precursor metadata in memory and stream the larger MS2 result."""
-    table = pq.ParquetFile(dataset / "precursors.parquet").read()
-    selected, excluded = select_precursors(table, cfg)
-    targets = cast("pl.DataFrame", pl.from_arrow(selected))
-    ions = identities(targets, cfg.library.prepare_for, stage)
-    tasks = cfg.predictors.enabled()
-    schedule = checkpoint.resources(cfg)
-    counts = schedule["threads"]
-    sizes = schedule["batch_sizes"]
-    timings: dict[str, float] = {}
-    verified = {k: verify(v, model_dir) for k, v in tasks.items()}
-    source = None
-    calibration = None
-    if cfg.predictors.rt and cfg.predictors.rt.calibration:
-        path = Path(cfg.predictors.rt.calibration).expanduser()
-        source = pq.ParquetFile(path).read()
-        calibration = checksum(path)
-    rt = _adapter("rt", tasks["rt"], source)
-    raw = _adapter("ms2", tasks["ms2"])
-    if isinstance(raw, (Altimeter, UniSpec)):
-        raw.peak_limit = None
-    if isinstance(raw, UniSpec) and cfg.fragments.neutral_losses == [] and cfg.library.fast:
-        raw.intact_by = True
-    ms2 = EnergyPredictor(raw, cfg.collision_energy)
-    # MS2 adapters take the requested energy separately from identity and mass.
-    unique = ions.filter(pl.col("id") == pl.col("spectrum_id")).with_columns(
-        pl.lit(cfg.instrument.name).alias("instrument"),
-        pl.lit(cfg.instrument.fragmentation).alias("fragmentation"),
-        pl.lit(cfg.instrument.nce).alias("nce"),
-    )
-    ions = _properties(ions, targets, cfg, rt, schedule, verified, timings)
-    energy = dict(ms2.info)
-    if energy["kind"] == "fixed":
-        energy["nce"] = cfg.instrument.nce if "nce" in raw.fields else None
+    """Start independent property workers before pairing, layout and fragment prediction."""
+    request = checkpoint.request(cfg, digest)
+    request["cache"] = str(cache.resolve()) if cache else None
+    verified = {task: verify(name, model_dir) for task, name in cfg.predictors.enabled().items()}
+    weights = {task: item[1] for task, item in verified.items()}
+    model = _model(cfg)
+    if resume:
+        meta = checkpoint.restore(root, request, weights)
+        targets = pl.read_parquet(root / "targets.parquet", glob=False)
     else:
-        energy["knots"] = NATIVE_KNOTS.astype(np.float32).tolist()
-        energy["grid"] = list(cfg.collision_energy.energies)
-    meta: dict[str, Any] = {
-        "version": version("peptide-predictors"),
-        "protein_fasta_version": version("protein-fasta"),
-        "digest": digest,
-        "settings": cfg.model_dump(exclude={"output"}),
-        "prepared_for": cfg.library.prepare_for,
-        "models": tasks,
-        **schedule,
-        "timings": timings,
-        "model_versions": {k: MODELS[v]["version"] for k, v in tasks.items()},
-        "weights": {key: v[1] for key, v in verified.items()},
-        "calibration_sha256": calibration,
-        "collision_energy": energy,
-        "rt_scale": rt.metadata["scale"],
-        "mobility": "1/K0" if cfg.predictors.im else "absent",
-        "normalization": "native before engine selection",
-        "excluded": excluded,
-        "candidate_ions": "b/y, intact or H2O/NH3 loss",
-        "targets": targets.height,
-        "decoys": ions.height - targets.height,
-        "unique_spectra": len(unique),
-        "ms2_evaluations_per_precursor": len(energy["grid"]) if energy["kind"] == "fitted" else 1,
-    }
-
-    if schedule["ce_threads"]:
-        ordered = ce.ordered(unique, ms2, cfg.runtime.sort_by_length)
-        ce.prepare(stage, ordered.select("id", "peptidoform", *ms2.fields), ms2, meta)
-        return Spectra(dataset, ions, (), meta)
-
-    size = sizes["ms2"]
-
-    def batches() -> Iterator[pl.DataFrame]:
-        for result in _batches(
-            unique, ms2, size, verified["ms2"][0], cfg.runtime.sort_by_length, counts["ms2"]
-        ):
-            frame = cast("pl.DataFrame", pl.from_arrow(result))
-            if (
-                "knots" in frame
-                and not (frame["knots"].to_numpy() == np.array(energy["knots"])).all()
-            ):
-                msg = "expected shared native Altimeter knots"
-                raise ValueError(msg)
-            retained = candidates(frame)
-            excluded["unsupported_ions"] = (
-                excluded.get("unsupported_ions", 0) + len(frame) - len(retained)
-            )
-            yield retained
-
-    return Spectra(dataset, ions, batches(), meta)
+        targets, excluded = prepared.targets(root, dataset, cfg, request, cache)
+        meta = _metadata(cfg, digest, request, weights, model)
+        meta.update(targets=len(targets), excluded=excluded)
+        checkpoint.seal(root, request, meta)
+    pool = checkpoint.Workers(root, meta, {task: item[0] for task, item in verified.items()})
+    with pool.running():
+        return _execute(pool, dataset, cfg, targets, model)

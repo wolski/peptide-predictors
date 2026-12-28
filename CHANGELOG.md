@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Start RT, optional mobility and MS2 preparation together within one library budget. Four-energy workers consume completed blocks as they appear. Assembly waits for verified properties and fitted fragments. Use a new workspace for runs predating checkpoint version 2.
+- Reuse a verified protein-fasta dataset with `--digest-dir` and share identical selections and property predictions with `--shared-cache`.
+
 - Retry transient model downloads in native CPU image builds and verify the effective batch sizes and collision-energy worker counts in the offline library tests.
 
 - Run one process per collision energy for four-point FASTA libraries. Share target and decoy preparation, retention times, ion mobility and fragment masses. Resume an interrupted fit with `library --resume`.

@@ -223,12 +223,8 @@ class Spectra:
             msg = "fragment IDs do not match precursor coverage"
             raise ValueError(msg)
 
-    def save(self, root: Path) -> None:
-        """Stream validated fragments and write the manifest after the data files."""
-        root.mkdir()
-        for name in ORIGINS:
-            os.link(self.dataset / name, root / name)
-        self.ions.write_parquet(root / "ions.parquet")
+    def write_fragments(self, path: Path) -> int:
+        """Validate and stream spectra independently of RT and mobility."""
         count = 0
         with ExitStack() as stack:
             writer = None
@@ -236,15 +232,29 @@ class Spectra:
                 table = batch.to_arrow()
                 if writer is None:
                     writer = stack.enter_context(
-                        pq.ParquetWriter(
-                            root / "fragments.parquet", table.schema, compression="zstd"
-                        )
+                        pq.ParquetWriter(path, table.schema, compression="zstd")
                     )
                 writer.write_table(table)
                 count += len(batch)
         if not count:
             msg = "no candidate fragments"
             raise ValueError(msg)
+        return count
+
+    def save(self, root: Path, fragments: Path | None = None) -> None:
+        """Finish the ion table and publish verified fragments without refitting."""
+        from .artifacts import link
+
+        root.mkdir()
+        for name in ORIGINS:
+            link(self.dataset / name, root / name)
+        self.ions.write_parquet(root / "ions.parquet")
+        output = root / "fragments.parquet"
+        if fragments is None:
+            count = self.write_fragments(output)
+        else:
+            link(fragments, output)
+            count = pq.ParquetFile(output).metadata.num_rows
         self.meta.update(
             format="parquet",
             library_version=VERSION,

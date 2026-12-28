@@ -30,14 +30,34 @@ Use `--fast` to predict only the requested energy. Altimeter still supplies nati
 
 ## Four-process FASTA builds
 
-1. Digest the input and enumerate precursors once. Filter targets, prepare the requested decoys and assign shared spectrum IDs. Predict RT and optional IM once for each target. Each decoy inherits these values from its target.
-2. Order the unique spectra once. Prepare shared Parquet row groups with batch boundaries, spectrum IDs, output indices, annotations and masses. Keep the b/y candidates supported by the reusable format, including valid zeros.
-3. Start one local process per grid point, subject to the [CPU budget](threads.md#four-collision-energies-share-one-cpu-budget). With Prosit HCD these are NCE 20, 28, 34 and 41. Each process loads its own model once, visits **every batch at its assigned NCE** and writes one Float32 intensity per retained fragment. Each model keeps its own normalization rule.
-4. Wait for all four processes and verify the block counts and checksums. Read the four intensity streams in grid order. Fit the existing nonnegative cubic spline in blocks of complete spectra and save the reusable library. Export evaluates the curve at the requested NCE and applies the engine’s ranking and filtering rules.
+1. Digest the FASTA and enumerate precursors once. Apply the requested model filters and preserve the selected target IDs.
+2. With sufficient [CPU and memory](threads.md#one-budget-for-the-library), launch RT, optional IM and all four MS2 workers. RT and IM read the selected targets independently. While their models load, the parent pairs targets and decoys, assigns spectrum IDs and orders unique spectra.
+3. The parent writes the ordered inputs and fragment layout in numbered Parquet blocks. It publishes a descriptor only after closing and hashing both files. Each MS2 worker loads its model once and evaluates every available block at one NCE. For Prosit HCD these are 20, 28, 34 and 41. A worker waits for the next block until the final index arrives.
+4. Verify the streams and fit the existing nonnegative cubic spline in grid order, even if RT or IM is still running. The fit uses complete spectra. Each fragment retains its normal model-specific normalization.
+5. Match the property results to target IDs. Each decoy inherits its target’s values. Validate all tables and publish the library together. Export evaluates the curve at the requested NCE and applies the engine’s ranking and filtering rules.
 
-The four streams together need 16 bytes per retained fragment, in addition to the shared layout, precursor tables and output. The parent checks available space before launching workers. The check is an estimate. Allow additional space for intermediate files and engine export. The manifest records preparation, RT, IM when enabled, per-energy prediction, worker wall time and fit time. Preparation includes RT and IM. Fit time is part of the merge and save time. Concurrent worker times overlap.
+The four streams need 16 bytes per retained fragment, in addition to the layout, precursor tables and output. The parent estimates remaining disk needs while producing blocks. Worker times overlap. The preparation time covers pairing and startup. Fit time is included in merge and save time.
 
-This applies to default and explicit four-point fitted FASTA grids. Explicit longer grids follow the existing in-process fitting loop. Fixed-energy builds, `--fast`, Altimeter, MS²PIP and standalone prediction keep their own execution paths.
+Native Altimeter, MS²PIP, fixed-energy builds and explicit longer grids use one MS2 path alongside the property workers. Fast exports use temporary storage and cannot resume. Standalone prediction is unchanged.
+
+## Share a digest between libraries
+
+For multiple models, run the following once in the same environment as library generation. Keep the original FASTA accessible at the recorded path. The receipt binds the producer version and manifest to the dataset. Generating the digest needs no model weights.
+
+```sh
+python -m protein_fasta.cli precursors --fasta proteins.fasta --profile mumdia --out digest
+python -c 'from pathlib import Path; from peptide_predictors.prepared import receipt; receipt(Path("digest"))'
+```
+
+With local model weights installed, use a separate output directory for each model. Replace the model and output name for each additional build.
+
+```sh
+peptide-predictors library --digest-dir digest --shared-cache cache \
+  --format parquet --prepare-for mumdia --ms2-model prosit-2020-hcd \
+  --out-lib predictions
+```
+
+Use either a FASTA with digestion options or a prepared directory. Each model still applies its own filters. A shared cache elects one writer for an identical selection or property calculation. Different ordered inputs, calibration, weights, predictor settings, batch sizes or worker widths prevent prediction reuse. Keep the digest and cache outside the library workspaces until all builds finish.
 
 ## Resume an interrupted build
 
@@ -49,7 +69,7 @@ peptide-predictors library --fasta proteins.fasta --profile mumdia \
   --out-lib predictions --resume
 ```
 
-The parent verifies the FASTA, calibration, settings, effective resource limits, predictor code, producer version, model weights and shared files. It reruns missing or invalid energies. The manifest records reused zero-based grid positions in `reused_ce_indices`. A changed request requires a fresh output. Only one process can own the workspace at a time.
+The parent verifies the FASTA, calibration, settings, effective resource limits, predictor code, producer version, model weights and shared files. The version 2 workspace stores independent RT, IM, layout, per-energy and fragment results. Missing or damaged prediction outputs are recomputed. A failed RT worker can reuse a finished fit on restart. Older checkpoints require a fresh destination. Inspect `*.progress.json` inside the workspace for each stage’s PID, thread count, state and completed rows. Cancellation leaves a separate `cancelled.json`. The manifest records reused zero-based grid positions in `reused_ce_indices`. A changed request requires a fresh output. Only one process can own the workspace at a time.
 
 A successful publish removes the workspace. If preparation never finished, start a fresh build. If only export failed, retry with `export --lib` on the published library. This needs neither the FASTA nor the model weights.
 

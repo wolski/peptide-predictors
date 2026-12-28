@@ -66,7 +66,7 @@ def synthetic(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
     fasta = tmp_path / "synthetic.fasta"
     fasta.write_text(">sp|P1|ONE_HUMAN GN=ABCD\nAAAACLDKWGDIEFPPPFGR\n")
 
-    def properties(table: pa.Table) -> pa.Table:
+    def property_rows(table: pa.Table) -> pa.Table:
         return pa.Table.from_pydict(
             {
                 "id": table["id"],
@@ -79,7 +79,7 @@ def synthetic(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
     def batches(frame: pl.DataFrame, model: Any, *args: Any) -> Iterator[pa.Table]:
         table = frame.to_arrow()
         if not hasattr(model, "info"):
-            yield properties(table)
+            yield property_rows(table)
             return
         for key in table["id"].to_pylist():
             rows: list[dict[str, Any]] = []
@@ -106,6 +106,13 @@ def synthetic(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
             yield batch
 
     monkeypatch.setattr(generation, "verify", Mock(return_value=(tmp_path, {})))
+    from peptide_predictors import checkpoint, properties
+
+    def launch(root: Path, path: Path, task: str, _count: int) -> Mock:
+        properties.worker(root, path, task)
+        return Mock(poll=Mock(return_value=0))
+
+    monkeypatch.setattr(checkpoint, "_launch", launch)
     monkeypatch.setattr(generation, "_batches", batches)
     return fasta
 
@@ -195,15 +202,26 @@ def workers(monkeypatch: pytest.MonkeyPatch) -> list[int]:
             [np.linspace(0.0, float(row["nce"]) / 50, 174, dtype=np.float64) for row in rows]
         )
 
-    def start(cmd: list[str], **kwargs: Any) -> Mock:
-        index = int(cmd[5])
-        assert int(kwargs["env"]["OMP_NUM_THREADS"]) >= 1
+    def start(root: Path, path: Path, task: str, count: int) -> Mock:
+        if not task.startswith("ce-"):
+            from peptide_predictors import properties
+
+            properties.worker(root, path, task)
+            return Mock(poll=Mock(return_value=0))
+        index = int(task[3:])
+        assert count >= 1
         started.append(index)
-        ce.worker(Path(cmd[3]), Path(cmd[4]), index)
-        return Mock(wait=Mock(return_value=0), poll=Mock(return_value=0))
+        (root / task).mkdir(exist_ok=True)
+
+        def poll() -> int | None:
+            if not (root / "layout.json").exists():
+                return None
+            ce.worker(root, path, index)
+            return 0
+
+        return Mock(poll=poll)
 
     adapter = SimpleNamespace(open=nullcontext, intensities=intensities)
     monkeypatch.setattr(ce, "_adapter", Mock(return_value=adapter))
-    monkeypatch.setattr(checkpoint, "verify", Mock(return_value=(Path(), {})))
-    monkeypatch.setattr(checkpoint, "subprocess", SimpleNamespace(Popen=start, STDOUT=-2))
+    monkeypatch.setattr(checkpoint, "_launch", start)
     return started

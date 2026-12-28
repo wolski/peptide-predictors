@@ -10,6 +10,14 @@ Both choices are limited to half the available cores, rounded down with a minimu
 
 Inspect `threads` in the `predict --dry-run` or `library --dry-run` output and in the run manifest. The raw API and individual commands record each count in the Arrow schema metadata. Fitted splines use the underlying MS2 adapter’s setting. The native Altimeter spline API has its own measurement.
 
+## One budget for the library
+
+The library command resolves one allowance for all active prediction pools. Once the targets are selected, RT and optional IM start alongside MS2 preparation. The parent reserves one core for pairing and layout, or two when capacity permits. Remaining cores are divided among RT, IM and MS2 in proportions of 4, 6 and 12. Each task stays within its requested or recommended count. A disabled task takes no share. Worker widths stay fixed until exit.
+
+For example, with a 48-CPU quota and at least 48 physical cores available on Linux ARM64, the 24-core allowance accommodates DeepLC on 4, IM2Deep on 6, layout on 2 and MS2 on 12. For a four-energy Prosit fit that gives each energy 3 threads. With seven usable cores and enough memory, the producer and six workers can all run on one core each. Smaller allocations queue tasks. A one-core allowance serializes prediction.
+
+Inspect `schedule` for the effective budget, estimated memory reservation and maximum active models. The estimate reserves 1 GiB plus space proportional to precursor and decoy counts, then allows 3 GiB per model process. At least one process can run. These estimates limit concurrency. They cannot guarantee that a particular model or input fits in RAM. Set the container memory limit and bound Polars threads before starting the program when sharing a machine.
+
 ## Four collision energies share one CPU budget
 
 For a [four-point FASTA fit](sampling.md#four-process-fasta-builds), `threads.ms2` in the plan is the total MS2 prediction budget. The scheduler divides it among the four energies, assigning any remainder in grid order. For 16 threads, `ce_threads` is `[4,4,4,4]`. For 11 it is `[3,3,3,2]`. Below four, the scheduler runs successive groups of single-threaded workers. With two available threads it starts two energies at a time. Each active worker loads one copy of the model. Allow memory for all active copies.
@@ -75,4 +83,4 @@ The sweep covered 523 settings. Prosit 2025 40PTM iRT stayed at one on both ARM 
 
 These recommendations reflect the tested CPUs, batch size, libraries and model versions. They are throughput estimates for inference. End-to-end timings also depend on load time, filtering and file formats. Host profiles transfer to other CPUs of the same architecture as a starting point.
 
-The limit applies to each job’s prediction pools. Independent processes, system helper threads, FASTA digestion and export can also use CPU. It does not reserve cores system-wide. RT, optional IM and MS2 run as successive stages. Only the four-point FASTA fit splits MS2 across energies. Each process restores its previous environment after inference. TensorFlow uses one inter-operation thread. If a loaded TensorFlow pool has a different size, the next model runs in a separate local process. MS²PIP also uses a separate process to isolate its OpenMP runtime. Each such process loads its model once and handles all its batches.
+The limit applies to each job’s prediction pools. Independent processes, system helper threads, FASTA digestion and export can also use CPU. It does not reserve cores system-wide. Standalone prediction keeps its per-task execution order. Only the four-point FASTA fit splits MS2 across energies. Each process restores its previous environment after inference. TensorFlow uses one inter-operation thread. If a loaded TensorFlow pool has a different size, the next model runs in a separate local process. MS²PIP also uses a separate process to isolate its OpenMP runtime. Each such process loads its model once and handles all its batches.
