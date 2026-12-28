@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-- Start RT, optional mobility and MS2 preparation together within one library budget. Four-energy workers consume completed blocks as they appear. Assembly waits for verified properties and fitted fragments. Use a new workspace for runs predating checkpoint version 2.
+- Add `prepare`, `rt --prepared`, `im --prepared`, `ms2 --prepared`, `fit` and `assemble` for independent, reusable library stages. Support replacement of individual collision energies and model-free fitting and assembly. Key each energy by spectrum and fragment in Parquet. Use a fresh destination for unfinished builds from checkpoint versions 1 and 2.
+
+- Start RT, optional mobility and MS2 preparation together within one library budget. Four-energy workers consume completed blocks as they appear. Assembly waits for verified properties and fitted fragments.
 - Reuse a verified protein-fasta dataset with `--digest-dir` and share identical selections and property predictions with `--shared-cache`.
 
 - Retry transient model downloads in native CPU image builds and verify the effective batch sizes and collision-energy worker counts in the offline library tests.

@@ -6,6 +6,10 @@ Use this workflow to choose a prediction model independently of the search engin
 
 [Documentation](https://wolski.github.io/peptide-predictors/) · [Getting started](docs/getting-started.md) · [MuMDIA](docs/mumdia.md) · [Pioneer.jl](docs/pioneer.md) · [Model catalogue](docs/api.md#input-and-output) · [Linux CPU image](docs/docker.md)
 
+## Run predictions independently
+
+Use [the staged workflow](docs/guide/stages.md) to digest once and run RT, ion mobility and MS2 independently. Each command writes Parquet files and a manifest. For sampled models, fit the collision energy curves as soon as MS2 finishes. Assemble the reusable library once the three products are ready. You can replace one energy or recalibrate RT without repeating the other predictions.
+
 ## Build for both search engines
 
 After [setup](docs/getting-started.md), use the [CPU image](docs/docker.md) or the [pinned Pioneer.jl fork](docs/pioneer.md). For the human, yeast and E. coli example, prepare both decoy sets before prediction. Each export reads the saved predictions offline.

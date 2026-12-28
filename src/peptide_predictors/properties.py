@@ -38,16 +38,23 @@ def identity(info: dict[str, Any], task: str) -> str:
             meta["weights"][task],
             meta["settings"]["predictors"][task],
             meta["settings"]["runtime"],
-            meta["calibration_sha256"],
+            meta["calibration_sha256"] if task == "rt" else None,
             meta["threads"][task],
             meta["batch_sizes"][task],
         ]
     )
 
 
-def _predict(
-    root: Path, task: str, path: Path, meta: dict[str, Any], progress: artifacts.Progress
-) -> None:
+def predict(
+    root: Path,
+    task: str,
+    path: Path,
+    meta: dict[str, Any],
+    progress: artifacts.Progress,
+    *,
+    source: Path | None = None,
+) -> str:
+    """Write validated batches and return the physical scale for this property."""
     from .generation import _batches  # pyright: ignore[reportPrivateUsage]
 
     calibration = None
@@ -59,7 +66,9 @@ def _predict(
         calibration = pq.ParquetFile(ref).read()
     adapter = _adapter(task, meta["models"][task], calibration)
     targets = pl.read_parquet(
-        root / "targets.parquet", columns=["id", "peptidoform", *adapter.fields]
+        (source or root) / "targets.parquet",
+        glob=False,
+        columns=["id", "peptidoform", *adapter.fields],
     )
     batches = _batches(
         targets,
@@ -84,6 +93,7 @@ def _predict(
         msg = f"incomplete {task} prediction"
         raise ValueError(msg)
     tmp.replace(root / f"{task}.parquet")
+    return str(adapter.metadata["scale"]) if task == "rt" else "CCS (Å²), 1/K0 (V·s/cm²)"
 
 
 def worker(root: Path, path: Path, task: str) -> None:
@@ -100,7 +110,7 @@ def worker(root: Path, path: Path, task: str) -> None:
         table = root / f"{task}.parquet"
         if cached is None:
             progress.report(0, "loading model")
-            _predict(root, task, path, meta, progress)
+            predict(root, task, path, meta, progress)
             if cache:
                 (folder / table.name).unlink(missing_ok=True)
                 artifacts.link(table, folder / table.name)
@@ -124,27 +134,34 @@ def enqueue(pool: Workers) -> None:
             pool.queue(task, pool.meta["threads"][task])
 
 
+def join(ions: pl.DataFrame, path: Path, task: str, targets: int) -> pl.DataFrame:
+    """Validate the one-to-many property mapping and preserve target and decoy order."""
+    columns = COLUMNS[task]
+    values = pl.read_parquet(path, glob=False).rename({"id": "pair"})
+    if len(values) != targets or values["pair"].n_unique() != len(values):
+        msg = f"unexpected {task} target IDs"
+        raise ValueError(msg)
+    ions = ions.join(values, on="pair", how="left", validate="m:1", maintain_order="left")
+    valid = pl.col(columns).is_finite()
+    if task == "im":
+        valid &= pl.col(columns) > 0
+    if not ions.select(pl.all_horizontal(valid.fill_null(False)).all()).item():
+        msg = f"missing or invalid {task} values"
+        raise ValueError(msg)
+    return ions
+
+
 def attach(pool: Workers, ions: pl.DataFrame) -> pl.DataFrame:
     """Reject missing, duplicate, extra or non-finite target properties before publication."""
     info = json.loads((pool.root / "manifest.json").read_text())
-    for task, columns in COLUMNS.items():
+    for task in COLUMNS:
         if task not in pool.paths:
             continue
         record = artifacts.verified(pool.root, task, identity(info, task))
         if not record:
             msg = f"unverified {task} prediction"
             raise ValueError(msg)
-        values = pl.read_parquet(pool.root / f"{task}.parquet", glob=False).rename({"id": "pair"})
-        if len(values) != pool.meta["targets"] or values["pair"].n_unique() != len(values):
-            msg = f"unexpected {task} target IDs"
-            raise ValueError(msg)
-        ions = ions.join(values, on="pair", how="left", validate="m:1", maintain_order="left")
-        valid = pl.col(columns).is_finite()
-        if task == "im":
-            valid &= pl.col(columns) > 0
-        if not ions.select(pl.all_horizontal(valid.fill_null(False)).all()).item():
-            msg = f"missing or invalid {task} values"
-            raise ValueError(msg)
+        ions = join(ions, pool.root / f"{task}.parquet", task, pool.meta["targets"])
         pool.meta["timings"][task + "_seconds"] = record["seconds"]
         pool.meta.setdefault("shared_properties", {})[task] = record["shared"]
     return ions

@@ -36,7 +36,7 @@ Use `--fast` to predict only the requested energy. Altimeter still supplies nati
 4. Verify the streams and fit the existing nonnegative cubic spline in grid order, even if RT or IM is still running. The fit uses complete spectra. Each fragment retains its normal model-specific normalization.
 5. Match the property results to target IDs. Each decoy inherits its target’s values. Validate all tables and publish the library together. Export evaluates the curve at the requested NCE and applies the engine’s ranking and filtering rules.
 
-The four streams need 16 bytes per retained fragment, in addition to the layout, precursor tables and output. The parent estimates remaining disk needs while producing blocks. Worker times overlap. The preparation time covers pairing and startup. Fit time is included in merge and save time.
+Each energy stores a Float32 intensity and two integer keys per retained fragment. Disk usage depends on Parquet compression. Allow additional space for the layout, precursor tables and output. The parent estimates remaining disk needs while producing blocks. Worker times overlap. The preparation time covers pairing and startup. Fit time is included in merge and save time.
 
 Native Altimeter, MS²PIP, fixed-energy builds and explicit longer grids use one MS2 path alongside the property workers. Fast exports use temporary storage and cannot resume. Standalone prediction is unchanged.
 
@@ -69,7 +69,7 @@ peptide-predictors library --fasta proteins.fasta --profile mumdia \
   --out-lib predictions --resume
 ```
 
-The parent verifies the FASTA, calibration, settings, effective resource limits, predictor code, producer version, model weights and shared files. The version 2 workspace stores independent RT, IM, layout, per-energy and fragment results. Missing or damaged prediction outputs are recomputed. A failed RT worker can reuse a finished fit on restart. Older checkpoints require a fresh destination. Inspect `*.progress.json` inside the workspace for each stage’s PID, thread count, state and completed rows. Cancellation leaves a separate `cancelled.json`. The manifest records reused zero-based grid positions in `reused_ce_indices`. A changed request requires a fresh output. Only one process can own the workspace at a time.
+The parent verifies the FASTA, calibration, settings, effective resource limits, predictor code, producer version, model weights and shared files. The version 3 workspace stores independent RT, IM, layout, per-energy and fragment results. Missing or damaged prediction outputs are recomputed. A failed RT worker can reuse a finished fit on restart. Older checkpoints require a fresh destination. Inspect `*.progress.json` inside the workspace for each stage’s PID, thread count, state and completed rows. Cancellation leaves a separate `cancelled.json`. The manifest records reused zero-based grid positions in `reused_ce_indices`. A changed request requires a fresh output. Only one process can own the workspace at a time.
 
 A successful publish removes the workspace. If preparation never finished, start a fresh build. If only export failed, retry with `export --lib` on the published library. This needs neither the FASTA nor the model weights.
 

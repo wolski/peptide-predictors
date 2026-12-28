@@ -17,7 +17,7 @@ import cyclopts
 import pyarrow.parquet as pq
 from loguru import logger
 
-from . import _adapter, core  # pyright: ignore[reportPrivateUsage]
+from . import _adapter, core, stages  # pyright: ignore[reportPrivateUsage]
 from .config import PredictionConfig, Preset, load_config
 from .config import preset as make_preset
 from .library import export, library
@@ -30,6 +30,9 @@ config_app = cyclopts.App(name="config", help="Create, edit and validate JSON se
 app.command(config_app)
 app.command(library)
 app.command(export)
+app.command(stages.prepare)
+app.command(stages.fit)
+app.command(stages.assemble)
 
 
 @config_app.command
@@ -149,21 +152,59 @@ def rt(
     input: Path,
     output: Path,
     *,
-    model: str = "chronologer",
+    model: str | None = None,
     model_dir: Path | None = None,
-    batch_size: int = 128,
+    batch_size: int | None = None,
     calibration: Path | None = None,
+    prepared: bool = False,
 ) -> None:
-    """Predict retention. DeepLC accepts --calibration with peptidoform and rt_minutes."""
-    _single("rt", input, output, model, model_dir, batch_size, calibration)
+    """Predict retention from a Parquet file or a --prepared target directory."""
+    if prepared:
+        stages.predict_property("rt", input, output, model, model_dir, batch_size, calibration)
+    else:
+        _single(
+            "rt",
+            input,
+            output,
+            model or "chronologer",
+            model_dir,
+            128 if batch_size is None else batch_size,
+            calibration,
+        )
 
 
 @app.command
-def ms2(
-    input: Path, output: Path, *, model: str, model_dir: Path | None = None, batch_size: int = 128
+def ms2(  # noqa: PLR0913
+    input: Path,
+    output: Path,
+    *,
+    model: str | None = None,
+    model_dir: Path | None = None,
+    batch_size: int | None = None,
+    prepared: bool = False,
+    resume: bool = False,
+    layout: Path | None = None,
+    nce: float | None = None,
+    replace_nce: float | None = None,
 ) -> None:
-    """Predict annotated spectra from a Parquet table."""
-    _single("ms2", input, output, model, model_dir, batch_size)
+    """Predict spectra or --prepared library samples. Use --layout and --nce to redo one CE."""
+    if prepared:
+        stages.ms2(
+            input,
+            output,
+            model,
+            model_dir,
+            batch_size,
+            resume=resume,
+            layout=layout,
+            nce=nce,
+            replace_nce=replace_nce,
+        )
+    else:
+        if not model or resume or layout or nce is not None or replace_nce is not None:
+            msg = "single-file MS2 requires --model and no prepared-stage options"
+            raise ValueError(msg)
+        _single("ms2", input, output, model, model_dir, 128 if batch_size is None else batch_size)
 
 
 @app.command
@@ -184,12 +225,23 @@ def im(
     input: Path,
     output: Path,
     *,
-    model: str = "im2deep",
+    model: str | None = None,
     model_dir: Path | None = None,
-    batch_size: int = 128,
+    batch_size: int | None = None,
+    prepared: bool = False,
 ) -> None:
-    """Predict CCS and inverse mobility from a Parquet table."""
-    _single("im", input, output, model, model_dir, batch_size)
+    """Predict CCS and inverse mobility from a Parquet file or --prepared directory."""
+    if prepared:
+        stages.predict_property("im", input, output, model, model_dir, batch_size)
+    else:
+        _single(
+            "im",
+            input,
+            output,
+            model or "im2deep",
+            model_dir,
+            128 if batch_size is None else batch_size,
+        )
 
 
 def main(argv: Sequence[str] | None = None) -> int:

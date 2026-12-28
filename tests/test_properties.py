@@ -97,7 +97,7 @@ def test_predict_checks(tmp_path: Path, synthetic: Path, monkeypatch: pytest.Mon
     }
     progress = artifacts.Progress(tmp_path, "rt", 1, 3)
     with pytest.raises(ValueError, match="calibration changed"):
-        properties._predict(tmp_path, "rt", tmp_path, meta, progress)
+        properties.predict(tmp_path, "rt", tmp_path, meta, progress)
     meta["calibration_sha256"] = None
     pl.DataFrame({"id": [1], "peptidoform": ["PEPTIDE"]}).write_parquet(
         tmp_path / "targets.parquet"
@@ -105,7 +105,7 @@ def test_predict_checks(tmp_path: Path, synthetic: Path, monkeypatch: pytest.Mon
     batch = pl.DataFrame({"id": [1], "rt": [20.0]}).to_arrow()
     monkeypatch.setattr(generation, "_batches", Mock(return_value=[batch, batch]))
     with pytest.raises(ValueError, match="incomplete"):
-        properties._predict(tmp_path, "rt", tmp_path, meta, progress)
+        properties.predict(tmp_path, "rt", tmp_path, meta, progress)
     assert not (tmp_path / "rt.parquet").exists()
 
 

@@ -29,14 +29,18 @@ def receipt(directory: Path) -> None:
     )
 
 
-def digest(directory: Path) -> dict[str, Any]:
+def digest(directory: Path, *, raw: bool = False) -> dict[str, Any]:
     """Check a prepared dataset and its original FASTA before reuse."""
     path = directory / "manifest.json"
     data = json.loads(path.read_text())
-    receipt = json.loads((directory / "producer.json").read_text())
+    producer = directory / "producer.json"
+    expected_receipt = {"version": version("protein-fasta"), "manifest": checksum(path)}
+    receipt = (
+        expected_receipt if raw and not producer.exists() else json.loads(producer.read_text())
+    )
     expected = {*ORIGINS, "precursors.parquet", "peptidoforms.parquet", "precursors.request.json"}
     if (
-        receipt != {"version": version("protein-fasta"), "manifest": checksum(path)}
+        receipt != expected_receipt
         or data["schema_version"] != "0.1"
         or data["mass_table"] != "monoisotopic-unimod-1"
         or data["request"] != json.loads((directory / "precursors.request.json").read_text())

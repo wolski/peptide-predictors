@@ -11,6 +11,7 @@ from unittest.mock import Mock
 import numpy as np
 import polars as pl
 import pyarrow as pa
+import pyarrow.parquet as pq
 import pytest
 
 from peptide_predictors import ce, core
@@ -97,7 +98,7 @@ def test_merge(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, workers: list[in
         ce.worker(tmp_path, tmp_path, i)
         assert ce.valid(tmp_path, i, meta)
         assert not ce.valid(tmp_path, i, {**meta, "collision_energy": {"grid": [1] * 4}})
-        raw = np.fromfile(folder / "values.f32", dtype="<f4")
+        raw = pl.read_parquet(folder / "intensities.parquet")["intensity"].to_numpy()
         np.testing.assert_allclose(raw, np.tile([0, grid[i] / 50 * 2 / 173], 5))
     outputs = pl.concat(list(ce.merge(tmp_path, meta.copy())))
     expected = fitter(tuple(grid)).fit(np.array([[0.0] * 4, np.array(grid) / 50 * 2 / 173]))
@@ -106,20 +107,29 @@ def test_merge(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, workers: list[in
     )
     assert outputs["spectrum_id"].to_list() == np.repeat(frame["id"].to_numpy(), 2).tolist()
     assert outputs["source_order"].to_list() == [0, 1] * 5
-    broken = {**meta, "ce_blocks": [[4, 7]]}
+    broken = {**meta, "ce_blocks": [[4, 7], [1, 2]]}
     with pytest.raises(ValueError, match="fragment count"):
         list(ce.merge(tmp_path, broken))
-    with (tmp_path / "bad").open("wb") as stream, pytest.raises(ValueError, match="shared layout"):
+    with pytest.raises(ValueError, match="shared layout"):
         ce._write_blocks(
-            tmp_path, stream, broken, Mock(intensities=Mock(return_value=np.ones((2, 3)))), None, 20
+            tmp_path,
+            tmp_path / "bad",
+            broken,
+            Mock(intensities=Mock(return_value=np.ones((2, 3)))),
+            None,
+            20,
         )
     with monkeypatch.context() as patch:
         patch.setattr(ce, "FIT_ROWS", 1)
         with pytest.raises(ValueError, match="block limit"):
             list(ce.merge(tmp_path, meta))
-    for f in tmp_path.glob("ce-*/values.f32"):
-        f.write_bytes(b"")
-    with pytest.raises(ValueError, match="truncated"):
+    f = tmp_path / "ce-00" / "intensities.parquet"
+    wrong = pq.read_table(f).slice(0, 4)
+    pq.write_table(wrong, f, row_group_size=2)
+    with pytest.raises(ValueError, match="identities"):
+        list(ce.merge(tmp_path, meta.copy()))
+    pq.write_table(wrong, f)
+    with pytest.raises(ValueError, match="incomplete"):
         list(ce.merge(tmp_path, meta))
 
 

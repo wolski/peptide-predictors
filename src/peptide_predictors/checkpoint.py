@@ -27,10 +27,12 @@ if TYPE_CHECKING:
     from .config import PredictionConfig
 
 
-VERSION = 2
+VERSION = 3
 
 
-def request(cfg: PredictionConfig, digest: dict[str, Any]) -> dict[str, Any]:
+def request(
+    cfg: PredictionConfig, digest: dict[str, Any], *, include_rt: bool = True
+) -> dict[str, Any]:
     """Bind restart to code, producer, source data, calibration and resources."""
     package = Path(__file__).parent
     revision = hashlib.sha256()
@@ -39,7 +41,7 @@ def request(cfg: PredictionConfig, digest: dict[str, Any]) -> dict[str, Any]:
     for file in sorted(files):
         revision.update(str(file.relative_to(package)).encode())
         revision.update(file.read_bytes())
-    ref = cfg.predictors.rt.calibration if cfg.predictors.rt else None
+    ref = cfg.predictors.rt.calibration if include_rt and cfg.predictors.rt else None
     return {
         "code": revision.hexdigest(),
         "producer": version("protein-fasta"),

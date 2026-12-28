@@ -4,11 +4,9 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 import shutil
 import sys
-from contextlib import ExitStack
 from pathlib import Path
 from time import perf_counter, sleep
 from typing import TYPE_CHECKING, Any, cast
@@ -19,14 +17,12 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 
 from . import _adapter, artifacts, core  # pyright: ignore[reportPrivateUsage]
-from .allocation import POINTS
 from .energy import fitter
 from .parallelism import apply_torch_threads, thread_scope
 from .spectral import LABEL, candidates, checksum
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
-    from typing import BinaryIO
 
     from numpy.typing import NDArray
 
@@ -77,7 +73,13 @@ def _layout(batch: pa.Table, model: Any, excluded: dict[str, int]) -> tuple[pa.T
     slots = pa.ListArray.from_arrays(
         pa.array(offsets, type=pa.int32()), pa.array(peaks["slot"].to_numpy(), type=pa.int32())
     )
-    return batch.append_column("slots", slots), peaks.select("id", "annotation", "mz").to_arrow()
+    definitions = peaks.select(
+        pl.col("id").cast(pl.Int64).alias("spectrum_id"),
+        (pl.col("id").cum_count().over("id") - 1).cast(pl.UInt32).alias("fragment_id"),
+        "annotation",
+        "mz",
+    )
+    return batch.append_column("slots", slots), definitions.to_arrow()
 
 
 def _groups(
@@ -225,35 +227,61 @@ def _sample(adapter: Any, infer: Any, batch: pa.Table, nce: float) -> NDArray[np
 
 
 def _write_blocks(
-    root: Path, out: BinaryIO, meta: dict[str, Any], adapter: Any, infer: Any, nce: float
-) -> list[str]:
-    hashes: list[str] = []
+    root: Path,
+    out: Path,
+    meta: dict[str, Any],
+    adapter: Any,
+    infer: Any,
+    nce: float,
+    *,
+    report_dir: Path | None = None,
+) -> int:
     index = meta["collision_energy"]["grid"].index(nce)
-    progress = artifacts.Progress(root, f"ce-{index:02d}", meta["ce_threads"][index], 0)
+    progress = artifacts.Progress(
+        report_dir or root, f"ce-{index:02d}", meta["ce_threads"][index], 0
+    )
     progress.report(0, "waiting for layout")
-    done = 0
-    for idx, (table, counts) in enumerate(_blocks(root)):
-        count, expected = meta.get("ce_blocks", [])[idx] if "ce_blocks" in meta else counts
-        if not idx:
-            progress.total = json.loads((root / "block-000000/ready.json").read_text())["total"]
-        start = out.tell()
-        h = hashlib.sha256()
-        for offset in range(0, len(table), meta["batch_sizes"]["ms2"]):
-            chunk = table.slice(offset, meta["batch_sizes"]["ms2"])
-            values = _sample(adapter, infer, chunk, nce)
-            out.write(values)
-            h.update(values)
-        if len(table) != count or out.tell() - start != expected * 4:
-            msg = f"energy block {idx} differs from the shared layout"
-            raise ValueError(msg)
-        hashes.append(h.hexdigest())
-        done += len(table)
-        progress.report(done)
+    done = rows = 0
+    schema = pa.schema(
+        [("spectrum_id", pa.int64()), ("fragment_id", pa.uint32()), ("intensity", pa.float32())],
+        metadata={"nce": str(nce)},
+    )
+    with pq.ParquetWriter(
+        out, schema, compression="zstd", use_dictionary=["spectrum_id", "fragment_id"]
+    ) as writer:
+        for idx, (table, counts) in enumerate(_blocks(root)):
+            count, expected = meta["ce_blocks"][idx] if "ce_blocks" in meta else counts
+            if not idx:
+                progress.total = json.loads((root / "block-000000/ready.json").read_text())["total"]
+            parts = [
+                _sample(adapter, infer, table.slice(offset, meta["batch_sizes"]["ms2"]), nce)
+                for offset in range(0, len(table), meta["batch_sizes"]["ms2"])
+            ]
+            intensity = np.concatenate(parts)
+            if len(table) != count or len(intensity) != expected:
+                msg = f"energy block {idx} differs from the shared layout"
+                raise ValueError(msg)
+            lengths = np.asarray(
+                cast("pa.ListArray[Any]", table["slots"].combine_chunks()).value_lengths(),
+                dtype=np.int64,
+            )
+            ids = np.repeat(np.asarray(table["id"], dtype=np.int64), lengths)
+            ranks = np.arange(expected) - np.repeat(lengths.cumsum() - lengths, lengths)
+            block = pa.Table.from_arrays(
+                [pa.array(ids), pa.array(ranks, type=pa.uint32()), pa.array(intensity)],
+                schema=schema,
+            )
+            writer.write_table(block, row_group_size=expected)
+            done += len(table)
+            rows += expected
+            progress.report(done)
     progress.report(done, "complete")
-    return hashes
+    return rows
 
 
-def worker(root: Path, path: Path, index: int) -> None:
+def worker(
+    root: Path, path: Path, index: int, *, replacement: tuple[Path, float] | None = None
+) -> None:
     """Run one fixed NCE for the full ordered input, loading the network once."""
     started = perf_counter()
     manifest = root / "manifest.json"
@@ -262,31 +290,44 @@ def worker(root: Path, path: Path, index: int) -> None:
     nce = meta["collision_energy"]["grid"][index]
     threads = meta["ce_threads"][index]
     dest = root / f"ce-{index:02d}"
-    artifacts.Progress(root, dest.name, threads, 0).report(0, "loading model")
+    if replacement:
+        dest, nce = replacement
+        meta["collision_energy"]["grid"][index] = nce
+    artifacts.Progress(dest if replacement else root, f"ce-{index:02d}", threads, 0).report(
+        0, "loading model"
+    )
     adapter = _adapter("ms2", meta["models"]["ms2"])
     with (
         thread_scope(threads),
         adapter.open(path) as infer,
-        (dest / "values.tmp").open("wb") as out,
     ):
         apply_torch_threads(threads)
-        hashes = _write_blocks(root, out, meta, adapter, infer, nce)
-    (dest / "values.tmp").replace(dest / "values.f32")
+        rows = _write_blocks(
+            root,
+            dest / "values.tmp",
+            meta,
+            adapter,
+            infer,
+            nce,
+            report_dir=dest if replacement else root,
+        )
+    (dest / "values.tmp").replace(dest / "intensities.parquet")
     record = {
         "index": index,
         "nce": nce,
         "manifest": checksum(manifest),
         "layout": checksum(root / "layout.json"),
-        "hashes": hashes,
+        "sha256": checksum(dest / "intensities.parquet"),
+        "rows": rows,
         "seconds": perf_counter() - started,
     }
     (dest / "complete.tmp").write_text(json.dumps(record))
     (dest / "complete.tmp").replace(dest / "complete.json")
 
 
-def valid(root: Path, index: int, meta: dict[str, Any]) -> bool:
+def valid(root: Path, index: int, meta: dict[str, Any], directory: Path | None = None) -> bool:
     """Check every intensity block before trusting any part of a previous attempt."""
-    dest = root / f"ce-{index:02d}"
+    dest = directory or root / f"ce-{index:02d}"
     try:
         record = json.loads((dest / "complete.json").read_text())
         if (
@@ -297,62 +338,80 @@ def valid(root: Path, index: int, meta: dict[str, Any]) -> bool:
             or record["layout"] != checksum(root / "layout.json")
         ):
             return False
-        with (dest / "values.f32").open("rb") as stream:
-            for (_, size), digest in zip(meta["ce_blocks"], record["hashes"], strict=True):
-                block = stream.read(size * 4)
-                if len(block) != size * 4 or hashlib.sha256(block).hexdigest() != digest:
-                    return False
-            return not stream.read(1)
+        return record["rows"] == sum(n for _, n in meta["ce_blocks"]) and record[
+            "sha256"
+        ] == checksum(dest / "intensities.parquet")
     except (FileNotFoundError, KeyError, TypeError, ValueError):
         return False
 
 
-def merge(root: Path, meta: dict[str, Any]) -> Iterator[pl.DataFrame]:
-    """Read four verified streams in grid order and fit complete spectra in bounded blocks."""
+def _read_sample(
+    stream: pq.ParquetFile, idx: int, definitions: pa.Table, nce: float
+) -> NDArray[np.float32]:
+    block = stream.read_row_group(idx, use_threads=False)
+    keys = ["spectrum_id", "fragment_id"]
+    if (
+        not block.select(keys).equals(definitions.select(keys))
+        or float(stream.schema_arrow.metadata[b"nce"]) != nce
+    ):
+        msg = f"fragment identities or NCE differ in energy block {idx}"
+        raise ValueError(msg)
+    return np.asarray(block["intensity"], dtype=np.float32)
+
+
+def merge(
+    root: Path,
+    meta: dict[str, Any],
+    *,
+    sources: list[Path] | None = None,
+    output: Path | None = None,
+) -> Iterator[pl.DataFrame]:
+    """Read verified streams in grid order and fit complete spectra in bounded blocks."""
     started = perf_counter()
     fit = fitter(tuple(meta["collision_energy"]["grid"]))
     seconds = 0.0
-    with ExitStack() as stack:
-        streams = [
-            stack.enter_context((root / f"ce-{i:02d}" / "values.f32").open("rb"))
-            for i in range(POINTS)
-        ]
-        progress = artifacts.Progress(
-            root,
-            "fit",
-            meta.get("schedule", {}).get("layout", 1),
-            sum(n for _, n in meta["ce_blocks"]),
+    grid = meta["collision_energy"]["grid"]
+    directories = sources or [root / f"ce-{i:02d}" for i in range(len(grid))]
+    streams = [pq.ParquetFile(directory / "intensities.parquet") for directory in directories]
+    if any(f.num_row_groups != len(meta["ce_blocks"]) for f in streams):
+        msg = "incomplete CE intensity stream"
+        raise ValueError(msg)
+    progress = artifacts.Progress(
+        output or root,
+        "fit",
+        meta.get("schedule", {}).get("layout", 1),
+        sum(n for _, n in meta["ce_blocks"]),
+    )
+    done = 0
+    for idx, (_, count) in enumerate(meta["ce_blocks"]):
+        block = pq.ParquetFile(root / f"block-{idx:06d}" / "fragments.parquet").read(
+            use_threads=False
         )
-        done = 0
-        for idx, (_, count) in enumerate(meta["ce_blocks"]):
-            block = pq.ParquetFile(root / f"block-{idx:06d}" / "fragments.parquet").read(
-                use_threads=False
-            )
-            if len(block) != count:
-                msg = f"invalid fragment count for block {idx}"
+        if len(block) != count:
+            msg = f"invalid fragment count for block {idx}"
+            raise ValueError(msg)
+        samples = [
+            _read_sample(stream, idx, block, nce) for stream, nce in zip(streams, grid, strict=True)
+        ]
+        block = block.rename_columns(["id", "fragment_id", "annotation", "mz"])
+        ids = np.asarray(block["id"], dtype=np.int64)
+        start = 0
+        while start < count:
+            stop = min(start + FIT_ROWS, count)
+            while stop < count and stop > start and ids[stop] == ids[stop - 1]:
+                stop -= 1
+            if stop == start:
+                msg = "one spectrum exceeds spline block limit"
                 raise ValueError(msg)
-            ids = np.asarray(block["id"], dtype=np.int64)
-            start = 0
-            while start < count:
-                stop = min(start + FIT_ROWS, count)
-                while stop < count and stop > start and ids[stop] == ids[stop - 1]:
-                    stop -= 1
-                if stop == start:
-                    msg = "one spectrum exceeds spline block limit"
-                    raise ValueError(msg)
-                size = stop - start
-                matrix = np.column_stack([np.fromfile(f, dtype="<f4", count=size) for f in streams])
-                if len(matrix) != size:
-                    msg = "truncated CE intensity stream"
-                    raise ValueError(msg)
-                t = perf_counter()
-                coef = fit.fit(matrix)
-                seconds += perf_counter() - t
-                peaks = cast("pl.DataFrame", pl.from_arrow(block.slice(start, size)))
-                yield candidates(peaks.with_columns(pl.Series("coefficients", coef)))
-                start = stop
-            done += count
-            progress.report(done)
+            matrix = np.column_stack([sample[start:stop] for sample in samples])
+            t = perf_counter()
+            coef = fit.fit(matrix)
+            seconds += perf_counter() - t
+            peaks = cast("pl.DataFrame", pl.from_arrow(block.slice(start, stop - start)))
+            yield candidates(peaks.with_columns(pl.Series("coefficients", coef)))
+            start = stop
+        done += count
+        progress.report(done)
     progress.report(done, "complete")
     del meta["ce_blocks"]
     meta["timings"]["fit_seconds"] = seconds

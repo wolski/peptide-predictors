@@ -36,6 +36,8 @@ spectra = predict_ms2(precursors, model="prosit-2025-40ptm")
 
 ## Individual commands
 
+For a prepared target directory, see [independent library stages](guide/stages.md). Use `--prepared` on `rt`, `im` and `ms2` to produce reusable stage directories.
+
 These commands read a Parquet file with the same input fields. The last command requires the local UniSpec CPU export.
 
 ```sh

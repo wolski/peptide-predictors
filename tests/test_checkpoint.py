@@ -90,7 +90,7 @@ def test_resume(
         with pytest.raises(ValueError, match="weights changed"):
             build()
     # A silently corrupted stream also needs replacement. The other two stay untouched.
-    (work / "ce-03/values.f32").write_bytes(b"corrupt")
+    (work / "ce-03/intensities.parquet").write_bytes(b"corrupt")
     build()
     assert workers == [0, 2, 3, 1, 3]
     assert not work.exists()

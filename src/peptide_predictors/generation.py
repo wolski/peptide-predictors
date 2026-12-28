@@ -18,7 +18,6 @@ import pyarrow.parquet as pq
 
 from . import (  # pyright: ignore[reportPrivateUsage]
     _adapter,  # pyright: ignore[reportPrivateUsage]
-    allocation,
     artifacts,
     ce,
     checkpoint,
@@ -93,12 +92,14 @@ def _metadata(
     request: dict[str, Any],
     weights: dict[str, Any],
     ms2: EnergyPredictor,
+    *,
+    include_rt: bool = True,
 ) -> dict[str, Any]:
     tasks = cfg.predictors.enabled()
     source = None
-    if cfg.predictors.rt and cfg.predictors.rt.calibration:
+    if include_rt and cfg.predictors.rt and cfg.predictors.rt.calibration:
         source = pq.ParquetFile(Path(cfg.predictors.rt.calibration).expanduser()).read()
-    rt = _adapter("rt", tasks["rt"], source)
+    rt_scale = _adapter("rt", tasks["rt"], source).metadata["scale"] if include_rt else None
     energy = dict(ms2.info)
     if energy["kind"] == "fixed":
         energy["nce"] = cfg.instrument.nce if "nce" in ms2.adapter.fields else None
@@ -118,7 +119,7 @@ def _metadata(
         "weights": weights,
         "calibration_sha256": request["calibration"],
         "collision_energy": energy,
-        "rt_scale": rt.metadata["scale"],
+        "rt_scale": rt_scale,
         "mobility": "1/K0" if cfg.predictors.im else "absent",
         "normalization": "native before engine selection",
         "candidate_ions": "b/y, intact or H2O/NH3 loss",
@@ -185,7 +186,7 @@ def _resume_layout(root: Path, meta: dict[str, Any]) -> list[int]:
     layout = ce.check_layout(root)
     meta["ce_blocks"] = layout["blocks"]
     meta["excluded"] = layout["excluded"]
-    return [i for i in range(allocation.POINTS) if ce.valid(root, i, meta)]
+    return [i for i in range(len(meta["ce_threads"])) if ce.valid(root, i, meta)]
 
 
 def _fit_inputs(pool: checkpoint.Workers, unique: pl.DataFrame, model: EnergyPredictor) -> None:
@@ -201,18 +202,20 @@ def _fit_inputs(pool: checkpoint.Workers, unique: pl.DataFrame, model: EnergyPre
         )
         ce.check_layout(root)
     pool.wait(energies=True)
-    invalid = [i for i in range(allocation.POINTS) if not ce.valid(root, i, meta)]
+    invalid = [i for i in range(len(meta["ce_threads"])) if not ce.valid(root, i, meta)]
     if invalid:
         pool.wait()
         msg = f"CE workers {invalid} failed verification. See {root}/ce-*/worker.log"
         raise ValueError(msg)
     meta["timings"]["ce_seconds"] = [
         json.loads((root / f"ce-{i:02d}" / "complete.json").read_text())["seconds"]
-        for i in range(allocation.POINTS)
+        for i in range(len(meta["ce_threads"]))
     ]
 
 
-def _fragments(pool: checkpoint.Workers, source: Spectra, model: EnergyPredictor) -> None:
+def _fragments(
+    pool: checkpoint.Workers, source: Spectra, model: EnergyPredictor, *, defer_fit: bool
+) -> None:
     meta, root = pool.meta, pool.root
     cfg = meta["settings"]["instrument"]
     unique = source.ions.filter(pl.col("id") == pl.col("spectrum_id")).with_columns(
@@ -223,8 +226,10 @@ def _fragments(pool: checkpoint.Workers, source: Spectra, model: EnergyPredictor
     hashes = [checksum(root / "manifest.json"), checksum(root / "pairs.parquet")]
     if meta["ce_threads"]:
         _fit_inputs(pool, unique, model)
+        if defer_fit:
+            return
         hashes.extend(
-            checksum(root / f"ce-{i:02d}" / "complete.json") for i in range(allocation.POINTS)
+            checksum(root / f"ce-{i:02d}" / "complete.json") for i in range(len(meta["ce_threads"]))
         )
     token = artifacts.key(hashes)
     prior = artifacts.verified(root, "predicted", token)
@@ -234,9 +239,7 @@ def _fragments(pool: checkpoint.Workers, source: Spectra, model: EnergyPredictor
         meta.pop("ce_blocks", None)
         return
     source.batches = ce.merge(root, meta) if meta["ce_threads"] else _single(pool, unique, model)
-    tmp = root / "predicted.partial"
-    source.write_fragments(tmp)
-    tmp.replace(root / "predicted.parquet")
+    save_fragments(source, root)
     artifacts.complete(
         root,
         "predicted",
@@ -250,17 +253,27 @@ def _fragments(pool: checkpoint.Workers, source: Spectra, model: EnergyPredictor
     )
 
 
+def save_fragments(source: Spectra, root: Path) -> None:
+    """Check identities, coverage and values before publishing a fragment table."""
+    tmp = root / "predicted.partial"
+    source.write_fragments(tmp)
+    tmp.replace(root / "predicted.parquet")
+
+
 def _execute(
     pool: checkpoint.Workers,
     dataset: Path,
     cfg: PredictionConfig,
     targets: pl.DataFrame,
     model: EnergyPredictor,
+    *,
+    staged: bool = False,
 ) -> Spectra:
     root, meta = pool.root, pool.meta
     start = perf_counter()
     (root / "cancelled.json").unlink(missing_ok=True)
-    properties.enqueue(pool)
+    if not staged:
+        properties.enqueue(pool)
     if meta["ce_threads"]:
         reused = _resume_layout(root, meta)
         meta["reused_ce_indices"] = reused
@@ -273,9 +286,11 @@ def _execute(
     ions = _pairs(pool, cfg, targets)
     source = Spectra(dataset, ions, (), meta)
     meta["timings"]["preparation_seconds"] = perf_counter() - start
-    _fragments(pool, source, model)
+    _fragments(pool, source, model, defer_fit=staged)
     pool.wait()
     meta["timings"]["worker_wall_seconds"] = perf_counter() - start
+    if staged:
+        return source
     progress = artifacts.Progress(root, "assembly", pool.schedule["layout"], len(ions))
     progress.report(0)
     source.ions = properties.attach(pool, ions)

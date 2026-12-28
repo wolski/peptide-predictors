@@ -22,6 +22,7 @@ nav:
   - Getting started: getting-started.md
   - MuMDIA integration: mumdia.md
   - Pioneer.jl integration: pioneer.md
+  - Independent library stages: guide/stages.md
   - Configuration and exports: guide/index.md
   - Prediction reference:
       - Python and CLI: api.md
