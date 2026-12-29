@@ -178,8 +178,13 @@ def test_checks_on_range_boundaries(tmp_path: Path, peaks: pl.DataFrame) -> None
     paths = [list(tmp_path.glob("*.parquet"))]
     with pytest.raises(ValueError, match="candidate IDs"):
         list(mumdia._fragments(paths, 2, pl.Series([1, 2])))
+    assert not list(tmp_path.glob("*.parquet"))
+    paths = mumdia._partition(peaks.lazy(), mumdia._keys(ions), tmp_path, 2, 2)
+    chunks = mumdia._fragments(paths, 2, pl.Series([1, 1, 1, 1]))
+    assert next(chunks).height == 2
+    assert not list(tmp_path.glob("*.parquet"))
     with pytest.raises(ValueError, match="total fragment count"):
-        list(mumdia._fragments(paths, 2, pl.Series([1, 1, 1, 1])))
+        list(chunks)
 
 
 def test_partial_write_cleanup_and_retry(

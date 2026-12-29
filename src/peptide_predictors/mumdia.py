@@ -195,12 +195,15 @@ def _render(peaks: pl.DataFrame, counts: pl.DataFrame) -> pl.DataFrame:
 
 
 def _fragments(paths: list[list[Path]], width: int, sizes: pl.Series) -> Iterator[pl.DataFrame]:
+    """Consume private range files and release their disk space as the output grows."""
     counts = _cardinality(paths)
     written = 0
     for index, pieces in enumerate(paths):
-        frame = pl.read_parquet(pieces, glob=False).sort(
-            "candidate_id", "score", "source_order", descending=[False, True, False]
-        )
+        frame = pl.read_parquet(pieces, glob=False)
+        # The global pass is complete. No later range needs these files or their cache.
+        for path in pieces:
+            path.unlink()
+        frame = frame.sort("candidate_id", "score", "source_order", descending=[False, True, False])
         runs = frame["candidate_id"].rle()
         start = index * width
         expected = sizes.slice(start, width)
