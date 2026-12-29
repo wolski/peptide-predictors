@@ -24,6 +24,7 @@ def _verify_wheel(wheel: Path) -> None:
             "peptide_predictors/prepared.py",
             "peptide_predictors/properties.py",
             "peptide_predictors/ce.py",
+            "peptide_predictors/compact.py",
             "peptide_predictors/checkpoint.py",
             "peptide_predictors/library.py",
             "peptide_predictors/export_selection.py",

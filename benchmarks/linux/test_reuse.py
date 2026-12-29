@@ -30,6 +30,23 @@ def fasta(tmp_path):
     return path
 
 
+def check_packed(lib, meta, kind, report):
+    assert meta["library_version"] == 2
+    layout = pl.read_parquet(lib / "fragments.parquet")
+    assert layout.columns == ["mz", "label"]
+    index = pl.read_parquet(lib / "spectra.parquet")
+    assert len(index) == meta["unique_spectra"]
+    signal = "intensity" if kind == "fixed" else "coefficients"
+    peaks = pl.read_parquet(lib / f"{signal}.parquet")
+    assert peaks.columns == [signal]
+    assert all(mode == "link" for mode in meta["ms2_storage"].values())
+    if kind != "fixed":
+        assert len(meta["collision_energy"]["knots"]) == 8
+        assert peaks.schema["coefficients"] == pl.Array(pl.Float32, 4)
+    assert len(peaks) == len(layout) == index["count"].sum() == meta["fragments"]
+    assert len(peaks) > report["fragments"]
+
+
 @pytest.mark.parametrize(
     ("model", "kind", "calls"),
     [("altimeter", "native", 1), ("alphapeptdeep", "fitted", 4), ("ms2pip-hcd2021", "fixed", 1)],
@@ -82,13 +99,7 @@ def test_reuse(tmp_path, model, kind, calls, fasta, monkeypatch):
     assert meta["targets"] == 3
     assert meta["decoys"] == 6
     assert meta["unique_spectra"] <= 9
-    peaks = pl.read_parquet(lib / "fragments.parquet")
-    assert "knots" not in peaks
-    assert ("coefficients" in peaks) == (kind != "fixed")
-    if kind != "fixed":
-        assert len(meta["collision_energy"]["knots"]) == 8
-        assert peaks.schema["coefficients"] == pl.Array(pl.Float32, 4)
-    assert len(peaks) > report["fragments"]
+    check_packed(lib, meta, kind, report)
     fasta.unlink()
     monkeypatch.setenv("PEPTIDE_MODELS", str(tmp_path / "unavailable"))
     for nce in (30, 27):
@@ -100,6 +111,7 @@ def test_reuse(tmp_path, model, kind, calls, fasta, monkeypatch):
             "export", "--lib", lib, "--format", "mumdia", "--nce", str(nce), "--out-lib", paired
         )
         assert m["targets"] == m["decoys"] == 3
+        assert m["fragment_writer"] == "ordered"
         assert pl.read_parquet(paired / "lib_fragments.parquet").height == m["fragments"]
     p = run("export", "--lib", lib, "--format", "pioneer", "--out-lib", tmp_path / "test.poin")
     assert p["pioneer"]["splines"] == (kind != "fixed")
