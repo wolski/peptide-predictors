@@ -12,11 +12,15 @@ from dataclasses import dataclass, field
 from time import perf_counter, time
 from typing import TYPE_CHECKING, Any
 
-from .spectral import checksum
-
 if TYPE_CHECKING:
     from collections.abc import Generator
     from pathlib import Path
+
+
+def checksum(path: Path) -> str:
+    """Hash the file contents for the reusable library manifest."""
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
 def write(path: Path, data: Any) -> None:

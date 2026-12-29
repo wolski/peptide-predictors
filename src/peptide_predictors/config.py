@@ -249,7 +249,7 @@ def capabilities(name: str, task: str, instrument: str) -> dict[str, Any]:
     """Summarize constraints for validation and the editor without importing ML runtimes."""
     spec = MODELS.get(name)
     if not spec or task not in spec["tasks"]:
-        msg = f"unknown model {name!r} for {task}"
+        msg = f"unknown model {name!r} for {task}. Choose from {', '.join(_choices(task)['enum'])}"
         raise ValueError(msg)
     limits: dict[str, Any] = {"length": list(_LENGTHS.get(name, (2, 30)))}
     if task == "rt":
@@ -286,7 +286,7 @@ def capabilities(name: str, task: str, instrument: str) -> dict[str, Any]:
 
 
 def _defaults() -> Predictors:
-    return Predictors(rt=RT(model="deeplc"), ms2=MS2(model="alphapeptdeep"), im=IM(model="im2deep"))
+    return Predictors(rt=RT(model="deeplc"), ms2=MS2(model="altimeter"), im=IM(model="im2deep"))
 
 
 class LibraryOptions(Settings):
@@ -394,10 +394,18 @@ class PredictionConfig(Settings):
 
 def preset(name: Preset) -> PredictionConfig:
     """Return an editable starting point with optional acquisition limits."""
-    instrument = {"orbitrap": "Lumos", "astral": "Astral", "timstof": "timsTOF"}[name]
+    # AlphaPeptDeep is conditioned on the instrument, unlike the default Altimeter.
+    instrument, nce = {
+        "orbitrap": ("Lumos", 30.0),
+        "astral": ("Astral", 30.0),
+        "timstof": ("timsTOF", 35.0),
+    }[name]
     return PredictionConfig(
-        instrument=Instrument(name=instrument),
-        peptides=Peptides(min_length=7, max_length=50),
+        predictors=Predictors(
+            rt=RT(model="deeplc"), ms2=MS2(model="alphapeptdeep"), im=IM(model="im2deep")
+        ),
+        instrument=Instrument(name=instrument, nce=nce),
+        peptides=Peptides(min_length=7, max_length=30),
         precursors=Window(min_mz=390, max_mz=1010, charges=[2, 3, 4]),
         fragments=Fragments(
             min_mz=150,

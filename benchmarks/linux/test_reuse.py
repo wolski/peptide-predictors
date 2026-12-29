@@ -10,8 +10,8 @@ import polars as pl
 import pyarrow.parquet as pq
 import pytest
 
+from peptide_predictors.artifacts import checksum
 from peptide_predictors.registry import MODELS
-from peptide_predictors.spectral import checksum
 
 pytestmark = pytest.mark.models
 

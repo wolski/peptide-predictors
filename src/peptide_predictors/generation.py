@@ -13,7 +13,6 @@ from typing import TYPE_CHECKING, Any, cast
 
 import numpy as np
 import polars as pl
-import pyarrow as pa
 import pyarrow.parquet as pq
 
 from . import (  # pyright: ignore[reportPrivateUsage]
@@ -22,16 +21,16 @@ from . import (  # pyright: ignore[reportPrivateUsage]
     ce,
     checkpoint,
     compact,
-    core,
     prepared,
     properties,
 )
+from .artifacts import checksum
+from .compact import candidates
 from .energy import NATIVE_KNOTS, EnergyPredictor
 from .mumdia import MuMDIA
-from .parallelism import apply_torch_threads, thread_scope
 from .pioneer import Pioneer
 from .registry import MODELS, verify
-from .spectral import Spectra, candidates, checksum
+from .spectral import Spectra
 from .torch_models import Altimeter, UniSpec
 
 if TYPE_CHECKING:
@@ -58,24 +57,6 @@ def identities(targets: pl.DataFrame, prepare: Sequence[str], stage: Path) -> pl
         .with_columns(pl.col("id").cast(pl.Int64))
         .with_columns(pl.col("id").min().over("peptidoform", "charge").alias("spectrum_id"))
     )
-
-
-def _batches(
-    frame: pl.DataFrame,
-    adapter: Any,
-    size: int,
-    path: Path,
-    policy: str,
-    threads: int,
-) -> Iterator[pa.Table]:
-    """Keep one runtime open and materialize Python rows only for the current batch."""
-    inputs = ce.ordered(frame, adapter, policy).select("id", "peptidoform", *adapter.fields)
-    with thread_scope(threads), adapter.open(path) as infer:
-        apply_torch_threads(threads)
-        for chunk in inputs.iter_slices(size):
-            batch = chunk.to_arrow()
-            rows, peptides = core.validate(batch, adapter, size)
-            yield adapter.predict(infer, peptides, rows, batch["id"])
 
 
 def _model(cfg: PredictionConfig) -> EnergyPredictor:
@@ -153,7 +134,7 @@ def _single(
     progress = artifacts.Progress(pool.root, "ms2", meta["threads"]["ms2"], len(unique))
     progress.report(0, "loading model")
     done = 0
-    for result in _batches(
+    for result in ce.batches(
         unique,
         model,
         meta["batch_sizes"]["ms2"],

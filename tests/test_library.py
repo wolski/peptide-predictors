@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pytest
 
@@ -19,7 +19,7 @@ def test_library_precursor_limits(
 ) -> None:
     fasta = tmp_path / "input.fasta"
     fasta.write_text(">sp|P1|ONE_HUMAN\nAAAACLDKWGDIEFPPPFGR\n")
-    args = ["library", "--fasta", str(fasta), "--dry-run", *profile]
+    args = ["library", "--fasta", str(fasta), "--format", "diann", "--dry-run", *profile]
     main(args)
     request = json.loads(capsys.readouterr().out)["request"]
     assert request["digestion"]["missed_cleavages"] == 1
@@ -29,6 +29,7 @@ def test_library_precursor_limits(
     assert request["precursors"]["min_mz"] == 300
     assert request["precursors"]["max_mz"] == 1800
     assert request["digestion"]["enzyme"] == ("trypsin_p" if "mumdia" in profile else None)
+    assert [rule["unimod"] for rule in request["modifications"]["fixed"]] == [4]
 
     main(
         [
@@ -58,6 +59,8 @@ def test_library_arguments(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -
         "library",
         "--fasta",
         str(fasta),
+        "--format",
+        "diann",
         "--profile",
         "hye",
         "--fixed-mod",
@@ -103,7 +106,17 @@ def test_reject_incomplete_prediction_config(tmp_path: Path) -> None:
     config = tmp_path / "rt.json"
     config.write_text('{"predictors": {"rt": {"model": "deeplc"}}}')
     with pytest.raises(SystemExit) as exc:
-        main(["library", "--fasta", "example.fasta", "--config", str(config), "--dry-run"])
+        main(
+            [
+                "library",
+                "--fasta",
+                "example.fasta",
+                "--format",
+                "mumdia",
+                "--config",
+                str(config),
+            ]
+        )
     assert exc.value.code == 2
 
 
@@ -139,6 +152,8 @@ def test_writer_validation_without_weights(
     )
     occupied = tmp_path / "library"
     occupied.mkdir()
+    fasta = tmp_path / "input.fasta"
+    fasta.write_text(">one\nPEPTIDEK\n")
     for args, msg in [
         (["--format", "pioneer", "--out-lib", "test.poin"], "PIONEER_PROJECT"),
         (["--format", "pioneer", "--out-lib", "wrong"], ".poin"),
@@ -148,7 +163,7 @@ def test_writer_validation_without_weights(
         (["--format", "diann", "--config", str(incompatible), "--dry-run"], "only b/y"),
     ]:
         with pytest.raises(SystemExit) as exc:
-            main(["library", "--fasta", "unread.fasta", *args])
+            main(["library", "--fasta", str(fasta), *args])
         assert exc.value.code == 2
         assert msg in capsys.readouterr().err
     assert not list(occupied.iterdir())
@@ -270,8 +285,60 @@ def test_invalid_engine_input(tmp_path: Path) -> None:
         with pytest.raises(ValueError, match=problem):
             library(fasta=[fasta], format="parquet", config=config, dry_run=True)
     with pytest.raises(ValueError, match="requires prediction"):
-        library(fasta=[fasta], predictor=False)
+        library(fasta=[fasta], format="diann", predictor=False)
     with pytest.raises(ValueError, match="out-lib"):
-        library(fasta=[fasta])
+        library(fasta=[fasta], format="diann")
     with pytest.raises(ValueError, match="no precursors"):
         library(fasta=[fasta], format="parquet", out_lib=tmp_path / "none")
+
+
+def _models(cfg: Any) -> tuple[str, dict[str, Any]]:
+    return cfg.predictors.ms2.model, cfg.fragments.model_dump()
+
+
+def test_configuration_keeps_library_defaults() -> None:
+    from peptide_predictors.config import PredictionConfig
+    from peptide_predictors.library import _resolve
+
+    def resolve(settings: dict[str, Any] | None) -> Any:
+        cfg = None if settings is None else PredictionConfig.model_validate(settings)
+        return _resolve(cfg, "mumdia", False, None, None, None, None, None)
+
+    default = resolve(None)
+    assert _models(default)[0] == "altimeter"
+    assert (default.fragments.top_n, default.fragments.min_fragments) == (12, 4)
+    assert _models(resolve(PredictionConfig().model_dump())) == _models(default)
+    partial = resolve({"fragments": {"min_mz": 200}})
+    assert partial.fragments == default.fragments.model_copy(update={"min_mz": 200})
+
+
+def test_dry_run_reports_blocking_problems(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from unittest.mock import Mock
+
+    from peptide_predictors import registry
+
+    fasta = tmp_path / "input.fasta"
+    fasta.write_text(">sp|P1|ONE_HUMAN\nAAAACLDKWGDIEFPPPFGR\n")
+    args = ["library", "--fasta", str(fasta), "--format", "mumdia", "--dry-run"]
+    assert main([*args, "--model-dir", str(tmp_path / "absent")]) == 2
+    output = capsys.readouterr()
+    problems = json.loads(output.out)["problems"]
+    assert any("Altimeter.pt" in item for item in problems)
+    assert all(item in output.err for item in problems)
+
+    monkeypatch.setattr(registry, "verify", Mock())
+    out = tmp_path / "paired"
+    assert main([*args, "--out-lib", str(out)]) == 0
+    assert json.loads(capsys.readouterr().out)["problems"] == []
+    (tmp_path / "paired.library").mkdir()
+    assert main([*args, "--out-lib", str(out)]) == 2
+    assert json.loads(capsys.readouterr().out)["problems"] == [
+        f"output already exists: {out}.library"
+    ]
+    assert main([*args, "--empty-fixed-mod"]) == 2
+    assert "altimeter cannot predict" in capsys.readouterr().err
+    with pytest.raises(SystemExit, match="2"):
+        main(["library", "--fasta", "absent.fasta", "--format", "mumdia"])
+    assert capsys.readouterr().err == "FASTA not found: absent.fasta\n"

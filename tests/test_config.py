@@ -18,7 +18,7 @@ def test_partial_json_and_schema() -> None:
     assert load_config(cfg.model_dump_json()) == cfg
     assert load_config("{}").predictors.enabled() == {
         "rt": "deeplc",
-        "ms2": "alphapeptdeep",
+        "ms2": "altimeter",
         "im": "im2deep",
     }
     schema = PredictionConfig.model_json_schema()
@@ -40,6 +40,8 @@ def test_preset(name: Preset, instrument: str) -> None:
     assert cfg == load_config(cfg.model_dump_json())
     assert cfg.fragments.top_n == 12
     assert cfg.peptides.min_length == 7
+    assert cfg.instrument.nce == (35 if name == "timstof" else 30)
+    assert cfg.predictors.enabled()["ms2"] == "alphapeptdeep"
 
 
 @pytest.mark.parametrize(
@@ -73,7 +75,10 @@ def test_preset(name: Preset, instrument: str) -> None:
         {"predictors": {"ms2": {"model": "ms2pip-hcd2021"}}, "fragments": {"charges": [2]}},
         {"instrument": {"fragmentation": "CID"}},
         {"fragments": {"ion_types": ["a"]}},
-        {"fragments": {"neutral_losses": ["H2O"]}},
+        {
+            "predictors": {"ms2": {"model": "alphapeptdeep"}},
+            "fragments": {"neutral_losses": ["H2O"]},
+        },
         {"fragments": {"min_fragments": 5, "top_n": 4}},
         {"fragments": {"min_relative_intensity": 1.1}},
         {"fragments": {"ion_types": ["y", "y"]}},

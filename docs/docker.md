@@ -32,7 +32,7 @@ Both CLIs share a single Python 3.12 environment. For a complete target library,
 
 ```bash
 docker run "${options[@]}" -v "$work:/work" "$id" library --fasta proteins.fasta \
-  --cut 'K*,R*,!*P' --missed-cleavages 1 --fixed-mod 'UniMod:4,57.021464,C' \
+  --format diann --cut 'K*,R*,!*P' --missed-cleavages 1 --fixed-mod 'UniMod:4,57.021464,C' \
   --min-pr-charge 2 --max-pr-charge 3 --out-lib targets.speclib.parquet
 ```
 

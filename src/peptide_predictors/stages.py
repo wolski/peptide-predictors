@@ -14,12 +14,13 @@ from typing import TYPE_CHECKING, Any
 
 import polars as pl
 
-from . import artifacts, ce, checkpoint, compact, generation, properties
+from . import artifacts, ce, checkpoint, chemistry, compact, generation, properties
 from . import prepared as inputs
+from .artifacts import checksum
 from .config import PredictionConfig, capabilities, load_config
 from .library import Engine, _available, _resolve, _set_energy
 from .registry import MODELS
-from .spectral import ORIGINS, Spectra, checksum, publish
+from .spectral import ORIGINS, Spectra, publish
 
 if TYPE_CHECKING:
     from collections.abc import Generator
@@ -65,7 +66,6 @@ def _stage(out: Path, task: str, *, resume: bool = False) -> Generator[Record]:
             p.name.split(".")[0]: json.loads(p.read_text()) for p in out.glob("*.progress.json")
         }
         artifacts.write(out / "stage.json", {**record, "sha256": artifacts.key(record)})
-    print(json.dumps(record))
 
 
 def prepare(
@@ -76,11 +76,12 @@ def prepare(
     ms2_model: str | None = None,
     prepare_for: list[Engine] | None = None,
     shared_cache: Path | None = None,
-) -> None:
+) -> Record:
     """Select targets from a protein-fasta digest and retain their origin mappings."""
     original = load_config(config.read_text(encoding="utf-8")) if config else PredictionConfig()
     cfg = _resolve(original, "parquet", False, ms2_model, None, prepare_for, None, None)
     digest = inputs.digest(digest_dir, raw=True)
+    chemistry.check(cfg, digest)
     plan = checkpoint.request(cfg, digest, include_rt=False)
     with _stage(out, "prepared") as record:
         targets, excluded = inputs.targets(out, digest_dir, cfg, plan, shared_cache)
@@ -96,6 +97,7 @@ def prepare(
             plan=plan,
             overrides=original.model_dump(mode="json", exclude_unset=True),
         )
+    return record
 
 
 def _config(
@@ -128,7 +130,7 @@ def predict_property(
     model_dir: Path | None,
     batch_size: int | None,
     calibration: Path | None = None,
-) -> None:
+) -> Record:
     """Stream one target property with task-specific provenance and optional sharing."""
     record = _read(source, "prepared")
     cfg = _config(record, task, model, batch_size)
@@ -161,6 +163,7 @@ def predict_property(
             units=scale,
             code=plan["code"],
         )
+    return result
 
 
 def _sample(
@@ -171,7 +174,7 @@ def _sample(
     replace: float | None,
     model_dir: Path | None,
     model: str | None,
-) -> None:
+) -> Record:
     raw = _read(layout, "samples", source["selection"])
     meta = raw["meta"]
     name = meta["models"]["ms2"]
@@ -194,6 +197,7 @@ def _sample(
             nce=nce,
             files={k: checksum(out / k) for k in ("complete.json", "intensities.parquet")},
         )
+    return result
 
 
 def ms2(  # noqa: PLR0913 - shared prepared CLI arguments
@@ -207,15 +211,14 @@ def ms2(  # noqa: PLR0913 - shared prepared CLI arguments
     layout: Path | None,
     nce: float | None,
     replace_nce: float | None,
-) -> None:
+) -> Record:
     """Produce native or fixed fragments, a sampled layout, or one replacement energy."""
     record = _read(source, "prepared")
     if layout and nce is not None:
         if resume or batch_size is not None:
             msg = "single energies use the layout batch size and a fresh output"
             raise ValueError(msg)
-        _sample(record, layout, out, nce, replace_nce, model_dir, model)
-        return
+        return _sample(record, layout, out, nce, replace_nce, model_dir, model)
     if layout or nce is not None or replace_nce is not None:
         msg = "use --layout and --nce together for a single energy"
         raise ValueError(msg)
@@ -258,6 +261,7 @@ def ms2(  # noqa: PLR0913 - shared prepared CLI arguments
                 checksum(out / f"ce-{i:02d}/complete.json") for i in range(len(meta["ce_threads"]))
             ],
         )
+    return result
 
 
 def _validate_grid(meta: Record, grid: list[float]) -> None:
@@ -268,7 +272,7 @@ def _validate_grid(meta: Record, grid: list[float]) -> None:
     _set_energy(cfg, name, None, capabilities(name, "ms2", cfg.instrument.name))
 
 
-def fit(*, ms2: Path, out: Path, sample: list[Path] | None = None) -> None:
+def fit(*, ms2: Path, out: Path, sample: list[Path] | None = None) -> Record:
     """Fit sampled intensities in grid order. Repeat --sample for replacement energies."""
     raw = _read(ms2, "samples")
     meta = raw["meta"]
@@ -308,6 +312,7 @@ def fit(*, ms2: Path, out: Path, sample: list[Path] | None = None) -> None:
             ms2_progress=raw["progress"],
             files={k: checksum(out / k) for k in ("pairs.parquet", *compact.files(meta))},
         )
+    return result
 
 
 def _attach(
@@ -341,7 +346,9 @@ def _check_pairs(ions: pl.DataFrame, prepared: Path) -> None:
         raise ValueError(msg)
 
 
-def assemble(*, prepared: Path, rt: Path, ms2: Path, out_lib: Path, im: Path | None = None) -> None:
+def assemble(
+    *, prepared: Path, rt: Path, ms2: Path, out_lib: Path, im: Path | None = None
+) -> Record:
     """Join validated target properties and finished spectra without model runtimes."""
     _available(out_lib)
     source = _read(prepared, "prepared")
@@ -378,4 +385,4 @@ def assemble(*, prepared: Path, rt: Path, ms2: Path, out_lib: Path, im: Path | N
         data.save(root / "library", ms2)
         Spectra.read(root / "library")
         publish(root / "library", out_lib)
-    print(json.dumps(meta))
+    return meta

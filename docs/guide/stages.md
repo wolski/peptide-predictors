@@ -45,7 +45,7 @@ peptide-predictors assemble --prepared prepared --rt rt --im im --ms2 fitted --o
 peptide-predictors export --lib library --format mumdia --nce 30 --out-lib mumdia30
 ```
 
-For Prosit, AlphaPeptDeep and UniSpec, each worker loads one model and processes successive batches at one energy. Four energies are the default. The [sampling grid](sampling.md) comes from the model or an explicit configuration. Fit verifies the layout, sample checksums, NCE and row-group alignment before fitting complete spectra in grid order. With native Altimeter, MS²PIP or a fixed-energy configuration, skip `fit` and pass `--ms2 ms2` to assembly. Omit `--im` only for a configuration with IM disabled.
+For Prosit, AlphaPeptDeep and UniSpec, each worker loads one model and processes successive batches at one energy. Four energies are the default. The [sampling grid](sampling.md) comes from the model or an explicit configuration. Fit verifies the layout, sample checksums, NCE and row-group alignment before fitting complete spectra in grid order. With native Altimeter, MS²PIP or a fixed-energy configuration, skip `fit` and pass `--ms2 ms2` to assembly. Omit `--im` only for a configuration with IM disabled. RT and mobility do not depend on the instrument or collision energy. Selections that differ only in those settings contain identical targets, so one RT and one mobility stage can serve all of them.
 
 Assembly verifies target identity, the property joins and fragment coverage. It publishes the library after validation. The two MuMDIA files are `mumdia30/lib_precursors.parquet` and `mumdia30/lib_fragments.parquet`. Other [exports](index.md) can read the same library.
 

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 from contextlib import ExitStack
@@ -13,7 +12,8 @@ import numpy as np
 import polars as pl
 import pyarrow.parquet as pq
 
-from . import compact
+from . import artifacts, compact, properties
+from .artifacts import checksum
 from .energy import NATIVE_KNOTS
 from .torch_models import cubic_basis
 
@@ -28,13 +28,6 @@ if TYPE_CHECKING:
 VERSION = 2
 ORIGINS = ("origins.parquet", "occurrences.parquet", "proteins.parquet")
 FILES = (*ORIGINS, "ions.parquet", "fragments.parquet")
-LABEL = r"^([by])([1-9][0-9]*)(?:[-](H2O|NH3))?(?:[+^]([1-9][0-9]*))?$"
-
-
-def checksum(path: Path) -> str:
-    """Hash the file contents for the reusable library manifest."""
-    with path.open("rb") as stream:
-        return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
 def publish(stage: Path, dest: Path) -> None:
@@ -53,30 +46,6 @@ def publish(stage: Path, dest: Path) -> None:
             path.unlink()
         dest.rmdir()
         raise
-
-
-def candidates(frame: pl.DataFrame) -> pl.DataFrame:
-    """Keep the union of writer-supported b/y annotations, including zero intensities."""
-    label = pl.col("annotation")
-    signal = "coefficients" if "coefficients" in frame else "intensity"
-    return (
-        frame.select(
-            pl.col("id").cast(pl.Int64).alias("spectrum_id"),
-            "annotation",
-            pl.col("mz").cast(pl.Float64),
-            label.str.extract(LABEL, 1).alias("series"),
-            label.str.extract(LABEL, 2).cast(pl.Int32).alias("ordinal"),
-            label.str.extract(LABEL, 3).fill_null("noloss").alias("loss"),
-            label.str.extract(LABEL, 4).fill_null("1").cast(pl.Int32).alias("fragment_charge"),
-            pl.col(signal).cast(
-                pl.Array(pl.Float32, 4) if signal == "coefficients" else pl.Float32
-            ),
-        )
-        .drop_nulls("series")
-        .with_columns(
-            (pl.col("spectrum_id").cum_count().over("spectrum_id") - 1).alias("source_order")
-        )
-    )
 
 
 def _dot(weights: NDArray[Any]) -> pl.Expr:
@@ -216,8 +185,6 @@ def _files(meta: dict[str, Any]) -> tuple[str, ...]:
 
 
 def _ions(root: Path, meta: dict[str, Any]) -> pl.DataFrame:
-    from . import properties
-
     old = meta["library_version"] == 1
     ions = pl.read_parquet(root / ("ions.parquet" if old else "precursors.parquet"), glob=False)
     if not old:
@@ -282,8 +249,6 @@ class Spectra:
 
     def save(self, root: Path, fragments: Path | None = None) -> None:
         """Publish portable immutable MS2 files and one property row per target."""
-        from . import artifacts, properties
-
         root.mkdir()
         if fragments is None:
             count = compact.pack(root, self.ions, self.checked(), self.meta)

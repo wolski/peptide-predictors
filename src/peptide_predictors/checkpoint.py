@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING, Any
 
 from . import artifacts
 from .allocation import resources
-from .spectral import checksum
+from .artifacts import checksum
 
 if TYPE_CHECKING:
     from collections.abc import Generator

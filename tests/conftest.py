@@ -16,7 +16,7 @@ import polars as pl
 import pyarrow as pa
 import pytest
 
-from peptide_predictors import generation, pioneer
+from peptide_predictors import ce, generation, pioneer
 from peptide_predictors.energy import NATIVE_KNOTS
 
 if TYPE_CHECKING:
@@ -113,7 +113,7 @@ def synthetic(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
         return Mock(poll=Mock(return_value=0))
 
     monkeypatch.setattr(checkpoint, "_launch", launch)
-    monkeypatch.setattr(generation, "_batches", batches)
+    monkeypatch.setattr(ce, "batches", batches)
     return fasta
 
 

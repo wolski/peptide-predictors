@@ -56,7 +56,10 @@ def test_energy_domain_and_selection() -> None:
             }
         )
     config = PredictionConfig.model_validate(
-        {"collision_energy": {"mode": "spline", "reference_nce": 28, "grid": [22, 25, 30, 40]}}
+        {
+            "predictors": {"ms2": {"model": "alphapeptdeep"}},
+            "collision_energy": {"mode": "spline", "reference_nce": 28, "grid": [22, 25, 30, 40]},
+        }
     )
     assert config.instrument.nce == 28
     with pytest.raises(ValueError, match="cover"):

@@ -65,6 +65,8 @@ def test_offline_spectral_library(tmp_path):
         "library",
         "--fasta",
         fasta,
+        "--format",
+        "diann",
         "--out-lib",
         out,
         "--predictor",

@@ -54,7 +54,7 @@ def test_resume(
         )
 
     with pytest.raises(ValueError, match="persistent"):
-        library(fasta=[synthetic], resume=True, fast=True)
+        library(fasta=[synthetic], format="diann", resume=True, fast=True)
     with pytest.raises(ValueError, match="missing or unsafe"):
         build()
     launch = checkpoint._launch

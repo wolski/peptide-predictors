@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING, Any
 import polars as pl
 import pytest
 
+from peptide_predictors import ce, generation
 from peptide_predictors.library import Digestion, export, library
 from peptide_predictors.spectral import Spectra
 
@@ -97,6 +98,20 @@ def test_calibration_and_fixed_energy(synthetic: Path, tmp_path: Path) -> None:
         export(lib=stored, format="diann", out_lib=tmp_path / "broken.parquet")
 
 
+def test_fixed_energy_model_rejects_nce(synthetic: Path, tmp_path: Path) -> None:
+    out = tmp_path / "fixed"
+    library(
+        fasta=[synthetic],
+        digestion=Digestion(profile="hye"),
+        format="parquet",
+        out_lib=out,
+        ms2_model="ms2pip-hcd2021",
+    )
+    with pytest.raises(ValueError, match="Omit --nce"):
+        export(lib=out, format="diann", out_lib=tmp_path / "wrong.parquet", nce=31)
+    export(lib=out, format="diann", out_lib=tmp_path / "native.parquet")
+
+
 def test_saved_fitted_grid(synthetic: Path, tmp_path: Path, workers: list[int]) -> None:
     out = tmp_path / "saved"
     library(
@@ -127,8 +142,6 @@ def test_inconsistent_knots(
 ) -> None:
     import numpy as np
 
-    from peptide_predictors import generation
-
     monkeypatch.setattr(generation, "NATIVE_KNOTS", np.arange(8))
     with pytest.raises(ValueError, match="shared native"):
         library(
@@ -144,13 +157,11 @@ def test_batched_runtime(tmp_path: Path) -> None:
     from types import SimpleNamespace
     from unittest.mock import Mock
 
-    from peptide_predictors import generation
-
     frame = pl.DataFrame({"id": [0, 1, 2], "peptidoform": ["PEPTIDEK", "AA", "PEPK"]})
     model = SimpleNamespace(
         fields=(), open=Mock(return_value=nullcontext()), validate=Mock(), predict=Mock()
     )
-    outputs = list(generation._batches(frame, model, 2, tmp_path, "always", 1))  # pyright: ignore[reportPrivateUsage]
+    outputs = list(ce.batches(frame, model, 2, tmp_path, "always", 1))
     assert len(outputs) == 2
     model.open.assert_called_once_with(tmp_path)
     assert [call.args[3].to_pylist() for call in model.predict.call_args_list] == [[1, 2], [0]]

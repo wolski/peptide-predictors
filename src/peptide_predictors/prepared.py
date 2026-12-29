@@ -13,8 +13,9 @@ import polars as pl
 import pyarrow.parquet as pq
 
 from . import artifacts
+from .artifacts import checksum
 from .config import capabilities
-from .spectral import ORIGINS, checksum
+from .spectral import ORIGINS
 from .workflow import select_precursors
 
 if TYPE_CHECKING:
@@ -70,7 +71,7 @@ def targets(
         {
             "code": request["code"],
             "digest": request["digest"],
-            "filters": [settings[k] for k in ("peptides", "precursors", "instrument")],
+            "filters": [settings[k] for k in ("peptides", "precursors")],
             "im": bool(cfg.predictors.im),
             "methods": capabilities(cfg.predictors.enabled()["ms2"], "ms2", cfg.instrument.name)[
                 "methods"
@@ -84,7 +85,11 @@ def targets(
         if info is None:
             table = pq.ParquetFile(dataset / "precursors.parquet").read()
             selected, excluded = select_precursors(table, cfg)
-            frame = cast("pl.DataFrame", pl.from_arrow(selected))
+            # The MS2 stage takes these from its settings. Leaving them out lets
+            # selections for different instruments share RT and mobility.
+            frame = cast("pl.DataFrame", pl.from_arrow(selected)).drop(
+                "instrument", "nce", "fragmentation", strict=False
+            )
             tmp = path.with_suffix(".partial")
             frame.write_parquet(tmp)
             tmp.replace(path)

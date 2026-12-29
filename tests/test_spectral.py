@@ -10,7 +10,9 @@ import numpy as np
 import polars as pl
 import pytest
 
+from peptide_predictors.artifacts import checksum
 from peptide_predictors.cli import main
+from peptide_predictors.compact import candidates
 from peptide_predictors.config import Fragments
 from peptide_predictors.energy import NATIVE_KNOTS
 from peptide_predictors.registry import MODELS
@@ -20,8 +22,6 @@ from peptide_predictors.spectral import (
     Scalar,
     Spectra,
     _scan,
-    candidates,
-    checksum,
     publish,
     select,
 )
@@ -33,7 +33,8 @@ def test_library_options(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> 
     cmd = ["library", "--fasta", str(path), "--profile", "hye", "--dry-run"]
 
     def dry(*args: Any) -> dict[str, Any]:
-        main([*cmd, *args])
+        chosen = [] if "--format" in args else ["--format", "diann"]
+        main([*cmd, *chosen, *args])
         return json.loads(capsys.readouterr().out)
 
     default = dry()
@@ -63,6 +64,7 @@ def test_library_options(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> 
         ["--ms2-model", "prosit-2020-hcd", "--nce", "16"],
         ["--fast", "--prepare-for", "pioneer"],
         ["--ms2-model", "bad"],
+        ["--ms2-model", "ms2pip-hcd2021", "--nce", "30"],
     ):
         with pytest.raises(SystemExit) as error:
             dry(*flags)
@@ -256,7 +258,18 @@ def test_stage4_defaults_and_overrides(tmp_path: Path, capsys: pytest.CaptureFix
     assert resolve("prosit-2026-metamorpheus").grid == [20, 28, 35, 41]
     fasta = tmp_path / "sample.fasta"
     fasta.write_text(">sp|P1|ONE_HUMAN\nAAAACLDKWGDIEFPPPFGR\n")
-    main(["library", "--fasta", str(fasta), "--dry-run", "--ms2-model", "unispec"])
+    main(
+        [
+            "library",
+            "--fasta",
+            str(fasta),
+            "--dry-run",
+            "--format",
+            "diann",
+            "--ms2-model",
+            "unispec",
+        ]
+    )
     report = json.loads(capsys.readouterr().out)
     assert report["threads"].keys() == report["models"].keys()
     assert report["fit_grid"] == [20, 26, 32, 41]

@@ -12,7 +12,7 @@ from unittest.mock import Mock
 import polars as pl
 import pytest
 
-from peptide_predictors import artifacts, ce, checkpoint, generation, properties
+from peptide_predictors import artifacts, ce, checkpoint, properties
 from peptide_predictors.library import Digestion, library
 
 if TYPE_CHECKING:
@@ -110,7 +110,7 @@ def test_predict_checks(tmp_path: Path, synthetic: Path, monkeypatch: pytest.Mon
         tmp_path / "targets.parquet"
     )
     batch = pl.DataFrame({"id": [1], "rt": [20.0]}).to_arrow()
-    monkeypatch.setattr(generation, "_batches", Mock(return_value=[batch, batch]))
+    monkeypatch.setattr(ce, "batches", Mock(return_value=[batch, batch]))
     with pytest.raises(ValueError, match="incomplete"):
         properties.predict(tmp_path, "rt", tmp_path, meta, progress)
     assert not (tmp_path / "rt.parquet").exists()

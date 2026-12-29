@@ -14,9 +14,18 @@ from typing import Annotated, Any, Literal
 
 import polars as pl
 from cyclopts import Parameter
+from loguru import logger
 
-from . import allocation, artifacts, checkpoint, export_selection, prepared
-from .config import CollisionEnergy, PredictionConfig, capabilities, load_config, preset
+from . import allocation, artifacts, checkpoint, chemistry, export_selection, prepared, registry
+from .artifacts import checksum
+from .config import (
+    CollisionEnergy,
+    Fragments,
+    PredictionConfig,
+    capabilities,
+    load_config,
+    preset,
+)
 from .core import check_nce
 from .diann import Diann, original_order
 from .energy import fitter
@@ -28,7 +37,6 @@ from .spectral import (  # pyright: ignore[reportPrivateUsage]
     VERSION,
     Spectra,
     _scan,  # pyright: ignore[reportPrivateUsage]
-    checksum,
     publish,
 )
 
@@ -48,13 +56,14 @@ class Digestion:
         max_pep_len: Maximum stripped peptide length (default 30).
         min_mass_da: Minimum neutral mass including modifications.
         max_mass_da: Maximum neutral mass including modifications.
-        fixed_mod: Fixed UniMod assignment, e.g. UniMod:4,57.021464,C. Repeatable.
+        fixed_mod: Fixed UniMod assignment. Repeatable (default UniMod:4,57.021464,C).
         var_mod: Variable assignment, e.g. UniMod:35,15.994915,M. Repeatable.
         var_mods: Maximum variable assignments per form.
         var_combinations: Stop higher modification levels after this many combinations.
         max_forms: Maximum distinct forms per sequence.
         no_cut_after_mod: Prevent cleavage after this variable UniMod assignment.
-        min_pr_charge: Minimum charge (default 1, HYE 2).
+        min_pr_charge: Minimum charge (default 1, HYE 2). DIA-NN advises 2 for timsTOF data
+            unless the acquisition selects charge 1 precursors.
         max_pr_charge: Maximum charge (default 4, HYE 3).
         min_pr_mz: Inclusive lower precursor m/z limit (default 300, HYE 390).
         max_pr_mz: Inclusive upper precursor m/z limit (default 1800, HYE 1010).
@@ -90,6 +99,8 @@ class Digestion:
             value: str | float | int | bool | list[str] | None = getattr(self, field.name)
             if value is None and self.profile != "hye":
                 value = _LIBRARY_LIMITS.get(field.name)
+            if value is None and field.name == "fixed_mod" and self.profile in {None, "default"}:
+                value = _CARBAMIDOMETHYL
             flag = "--" + field.name.replace("_", "-")
             if isinstance(value, bool):
                 args.append(flag if value else "--no-" + flag[2:])
@@ -100,6 +111,7 @@ class Digestion:
         return args
 
 
+_CARBAMIDOMETHYL = ["UniMod:4,57.021464,C"]
 _LIBRARY_LIMITS = {
     "missed_cleavages": 1,
     "min_pep_len": 7,
@@ -164,6 +176,14 @@ def _set_energy(
         )
 
 
+def _fragment_defaults(selected: Fragments, max_z: int) -> Fragments:
+    """Fill every limit left empty. A partial section must not disable the others."""
+    defaults = preset("orbitrap").fragments.model_dump()
+    defaults["charges"] = list(range(1, min(2, max_z) + 1))
+    chosen = {k: v for k, v in selected.model_dump().items() if v is not None}
+    return Fragments.model_validate({**defaults, **chosen})
+
+
 def _fragment_window(cfg: PredictionConfig, low: float | None, high: float | None) -> None:
     if low is not None:
         cfg.fragments.min_mz = low
@@ -188,15 +208,14 @@ def _resolve(  # noqa: PLR0913, PLR0917 - keep existing CLI or adapter parameter
     if not cfg.predictors.rt or not cfg.predictors.ms2:
         msg = "a spectral library requires both RT and MS2 models"
         raise ValueError(msg)
-    if "predictors" not in cfg.model_fields_set:
-        cfg.predictors.ms2.model = "altimeter"
     if ms2_model is not None:
         cfg.predictors.ms2.model = ms2_model
     model = cfg.predictors.ms2.model
     limits = capabilities(model, "ms2", cfg.instrument.name)
-    if "fragments" not in cfg.model_fields_set:
-        cfg.fragments = preset("orbitrap").fragments
-        cfg.fragments.charges = list(range(1, min(2, limits["max_z"]) + 1))
+    if nce is not None and not limits["nce"]:
+        msg = f"{model} has a fixed energy. Omit --nce"
+        raise ValueError(msg)
+    cfg.fragments = _fragment_defaults(cfg.fragments, limits["max_z"])
     _fragment_window(cfg, min_fr_mz, max_fr_mz)
     cfg.library.fast = fast or cfg.library.fast
     requested: list[Engine] = prepare_for or cfg.library.prepare_for
@@ -302,7 +321,7 @@ def _write_engine(
     return detail
 
 
-def repack(*, lib: Path, out_lib: Path) -> None:
+def repack(*, lib: Path, out_lib: Path) -> dict[str, Any]:
     """Convert a saved version 1 library offline, preserving all predictions."""
     _available(out_lib)
     if out_lib.resolve().is_relative_to(lib.resolve()):
@@ -320,7 +339,7 @@ def repack(*, lib: Path, out_lib: Path) -> None:
         source.save(pending)
         Spectra.read(pending)
         publish(pending, out_lib)
-    print(json.dumps(source.meta))
+    return source.meta
 
 
 def export(  # noqa: PLR0913 - keep existing CLI or adapter parameters
@@ -340,7 +359,7 @@ def export(  # noqa: PLR0913 - keep existing CLI or adapter parameters
     top_n: int | None = None,
     min_fragments: int | None = None,
     min_relative_intensity: float | None = None,
-) -> None:
+) -> dict[str, Any]:
     """Export saved predictions offline. Omitted precursor limits inherit saved coverage.
 
     Args:
@@ -388,6 +407,10 @@ def export(  # noqa: PLR0913 - keep existing CLI or adapter parameters
         )
         if nce is not None:
             check_nce(nce)
+            energy = source.meta["collision_energy"]
+            if energy["kind"] == "fixed" and energy["nce"] is None:
+                msg = f"{source.meta['models']['ms2']} has a fixed energy. Omit --nce"
+                raise ValueError(msg)
             cfg.instrument.nce = nce
             e = cfg.collision_energy
             if e.mode == "spline":
@@ -403,33 +426,67 @@ def export(  # noqa: PLR0913 - keep existing CLI or adapter parameters
     except (KeyError, IndexError, TypeError, pl.exceptions.PolarsError) as exc:
         msg = f"invalid spectral library: {exc}"
         raise ValueError(msg) from exc
-    print(json.dumps({"out_lib": str(out_lib), **report}, indent=2))
+    return {"out_lib": str(out_lib), **report}
 
 
-def _dry_run(args: list[str], cfg: PredictionConfig, directory: Path | None) -> None:
+def _digest_arguments(fasta: list[Path], digestion: Digestion) -> list[str]:
+    for path in fasta:
+        if not path.is_file():
+            msg = f"FASTA not found: {path}"
+            raise FileNotFoundError(msg)
+    sources = [value for path in fasta for value in ("--fasta", str(path))]
+    return ["precursors", *sources, *(digestion.arguments() if fasta else [])]
+
+
+def _problems(
+    cfg: PredictionConfig, digest: dict[str, Any], model_dir: Path | None, outputs: list[Path]
+) -> list[str]:
+    """Collect everything that would stop the same command without --dry-run."""
+    found = chemistry.problems(cfg, digest)
+    for name in cfg.predictors.enabled().values():
+        try:
+            registry.verify(name, model_dir)
+        except (OSError, ImportError, ValueError) as error:
+            found.append(str(error))
+    found.extend(
+        f"output already exists: {path}" for path in dict.fromkeys(outputs) if path.exists()
+    )
+    return found
+
+
+def _dry_run(
+    args: list[str],
+    cfg: PredictionConfig,
+    directory: Path | None,
+    model_dir: Path | None,
+    outputs: list[Path],
+) -> dict[str, Any]:
     data = prepared.digest(directory) if directory else json.loads(_producer(*args, "--dry-run"))
     grid = cfg.collision_energy.grid
     model = cfg.predictors.enabled()["ms2"]
-    print(
-        json.dumps(
-            {
-                **data,
-                "library": cfg.library.model_dump(),
-                "models": cfg.predictors.enabled(),
-                **allocation.resources(cfg, data["counts"]["precursors"]),
-                "nce": cfg.instrument.nce,
-                "fit_grid": grid if model != "altimeter" else None,
-                "ms2_evaluations_per_precursor": len(grid) if grid and model != "altimeter" else 1,
-            }
-        )
-    )
+    return {
+        **data,
+        "library": cfg.library.model_dump(),
+        "models": cfg.predictors.enabled(),
+        **allocation.resources(cfg, data["counts"]["precursors"]),
+        "nce": cfg.instrument.nce,
+        "fit_grid": grid if model != "altimeter" else None,
+        "ms2_evaluations_per_precursor": len(grid) if grid and model != "altimeter" else 1,
+        # The digest counts above precede these limits.
+        "filters": cfg.model_dump(include={"peptides", "precursors"}),
+        "problems": _problems(cfg, data, model_dir, outputs),
+    }
+
+
+def _stored(format: Format, out_lib: Path) -> Path:
+    return out_lib if format == "parquet" else Path(str(out_lib) + ".library")
 
 
 def _prepare_destination(format: Format, out_lib: Path, fast: bool) -> Path:
     if format != "parquet":
         WRITERS[format]().validate(out_lib)
     _available(out_lib)
-    stored = out_lib if format == "parquet" else Path(str(out_lib) + ".library")
+    stored = _stored(format, out_lib)
     if not fast:
         _available(stored)
     out_lib.parent.mkdir(parents=True, exist_ok=True)
@@ -462,6 +519,7 @@ def _build(  # noqa: PLR0913, PLR0917
         if not digest["counts"]["precursors"]:
             msg = "FASTA selection yielded no precursors"
             raise ValueError(msg)
+        chemistry.check(cfg, digest)
         source = generate(dataset, digest, cfg, model_dir, root, resume, cache)
         fragments = root / "predicted.parquet"
         if cfg.library.fast:
@@ -478,11 +536,11 @@ def _build(  # noqa: PLR0913, PLR0917
 
 def library(  # noqa: PLR0913 - keep existing CLI or adapter parameters
     *,
+    format: Format,
     fasta: list[Path] | None = None,
     digest_dir: Path | None = None,
     shared_cache: Path | None = None,
     out_lib: Path | None = None,
-    format: Format = "diann",
     digestion: Annotated[Digestion, Parameter(name="*")] = _DEFAULT_DIGESTION,
     config: Path | None = None,
     model_dir: Path | None = None,
@@ -496,7 +554,7 @@ def library(  # noqa: PLR0913 - keep existing CLI or adapter parameters
     gen_spec_lib: bool = True,
     resume: bool = False,
     dry_run: bool = False,
-) -> None:
+) -> dict[str, Any]:
     """Digest FASTA and build reusable predictions or an engine-specific library.
 
     Args:
@@ -512,12 +570,12 @@ def library(  # noqa: PLR0913 - keep existing CLI or adapter parameters
         format: DIA-NN, MuMDIA, Pioneer or only the reusable Parquet directory.
         config: JSON prediction and library settings.
         model_dir: Verified local model pack.
-        ms2_model: Fragment predictor. Defaults to Altimeter.
-        nce: Normalized collision energy for the exported spectrum.
+        ms2_model: Fragment predictor (default altimeter). See "models list".
+        nce: Normalized collision energy for the exported spectrum (default 30).
         fast: Direct single-energy build. Skip intermediate persistence.
         prepare_for: Also prepare this engine's decoys. Repeat for multiple engines.
         resume: Reuse complete predictions from an interrupted persistent build.
-        dry_run: Resolve sampling and precursor counts without opening models.
+        dry_run: Report settings, digest counts and problems. Exit 2 if the build would fail.
     """
     if not predictor or not gen_spec_lib:
         msg = "library requires prediction and spectral-library generation"
@@ -526,17 +584,13 @@ def library(  # noqa: PLR0913 - keep existing CLI or adapter parameters
     if bool(fasta) == bool(digest_dir) or (digest_dir and digestion != _DEFAULT_DIGESTION):
         msg = "supply either --fasta with digestion options or --digest-dir alone"
         raise ValueError(msg)
-    args = [
-        "precursors",
-        *[v for path in fasta or [] for v in ("--fasta", str(path))],
-        *(digestion.arguments() if fasta else []),
-    ]
+    args = _digest_arguments(fasta or [], digestion)
     if resume and cfg.library.fast:
         msg = "--resume requires a persistent library"
         raise ValueError(msg)
     if dry_run:
-        _dry_run(args, cfg, digest_dir)
-        return
+        outputs = [] if out_lib is None else [out_lib, _stored(format, out_lib)]
+        return _dry_run(args, cfg, digest_dir, model_dir, outputs)
     if out_lib is None:
         msg = "--out-lib is required"
         raise ValueError(msg)
@@ -555,10 +609,10 @@ def library(  # noqa: PLR0913 - keep existing CLI or adapter parameters
                 )
             except Exception:
                 if not cfg.library.fast:
-                    print(
-                        f"Reusable library preserved at {stored}. "
-                        f"Retry with export --lib {stored}.",
-                        file=sys.stderr,
+                    logger.warning(
+                        "Reusable library preserved at {}. Retry with export --lib {}.",
+                        stored,
+                        stored,
                     )
                 raise
-    print(json.dumps({"out_lib": str(out_lib), **report}, indent=2))
+    return {"out_lib": str(out_lib), **report}

@@ -18,9 +18,10 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 
 from . import _adapter, artifacts, core  # pyright: ignore[reportPrivateUsage]
+from .artifacts import checksum
+from .compact import LABEL, candidates
 from .energy import fitter
 from .parallelism import apply_torch_threads, thread_scope
-from .spectral import LABEL, candidates, checksum
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
@@ -41,6 +42,24 @@ def ordered(frame: pl.DataFrame, adapter: Any, policy: str) -> pl.DataFrame:
     if frame.select(length.max()).item() <= threshold:
         return frame
     return frame.sort(length, maintain_order=True)
+
+
+def batches(
+    frame: pl.DataFrame,
+    adapter: Any,
+    size: int,
+    path: Path,
+    policy: str,
+    threads: int,
+) -> Iterator[pa.Table]:
+    """Keep one runtime open and materialize Python rows only for the current batch."""
+    inputs = ordered(frame, adapter, policy).select("id", "peptidoform", *adapter.fields)
+    with thread_scope(threads), adapter.open(path) as infer:
+        apply_torch_threads(threads)
+        for chunk in inputs.iter_slices(size):
+            batch = chunk.to_arrow()
+            rows, peptides = core.validate(batch, adapter, size)
+            yield adapter.predict(infer, peptides, rows, batch["id"])
 
 
 def _layout(batch: pa.Table, model: Any, excluded: dict[str, int]) -> tuple[pa.Table, pa.Table]:

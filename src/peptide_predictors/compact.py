@@ -21,6 +21,31 @@ if TYPE_CHECKING:
 # Partition by spectrum count, sort the small spectrum index, then gather whole lists.
 RANGE = 131072
 BLOCK = 4096
+LABEL = r"^([by])([1-9][0-9]*)(?:[-](H2O|NH3))?(?:[+^]([1-9][0-9]*))?$"
+
+
+def candidates(frame: pl.DataFrame) -> pl.DataFrame:
+    """Keep the union of writer-supported b/y annotations, including zero intensities."""
+    label = pl.col("annotation")
+    signal = "coefficients" if "coefficients" in frame else "intensity"
+    return (
+        frame.select(
+            pl.col("id").cast(pl.Int64).alias("spectrum_id"),
+            "annotation",
+            pl.col("mz").cast(pl.Float64),
+            label.str.extract(LABEL, 1).alias("series"),
+            label.str.extract(LABEL, 2).cast(pl.Int32).alias("ordinal"),
+            label.str.extract(LABEL, 3).fill_null("noloss").alias("loss"),
+            label.str.extract(LABEL, 4).fill_null("1").cast(pl.Int32).alias("fragment_charge"),
+            pl.col(signal).cast(
+                pl.Array(pl.Float32, 4) if signal == "coefficients" else pl.Float32
+            ),
+        )
+        .drop_nulls("series")
+        .with_columns(
+            (pl.col("spectrum_id").cum_count().over("spectrum_id") - 1).alias("source_order")
+        )
+    )
 
 
 def files(meta: dict[str, Any]) -> tuple[str, ...]:
@@ -181,8 +206,6 @@ def pack(
 
 def label_table(root: Path) -> pl.DataFrame:
     """Decode the lossless annotation dictionary once per export."""
-    from .spectral import candidates
-
     labels = pl.read_parquet(root / "annotations.parquet", glob=False).with_columns(
         pl.lit(0).alias("id"), pl.lit(1.0).alias("mz"), pl.lit(0.0).alias("intensity")
     )

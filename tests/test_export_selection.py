@@ -8,11 +8,11 @@ from typing import TYPE_CHECKING, Any
 import polars as pl
 import pytest
 
+from peptide_predictors.artifacts import checksum
 from peptide_predictors.cli import main
 from peptide_predictors.config import PredictionConfig
 from peptide_predictors.export_selection import Limits, select
 from peptide_predictors.library import Digestion, export, library
-from peptide_predictors.spectral import checksum
 
 if TYPE_CHECKING:
     from pathlib import Path

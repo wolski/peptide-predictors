@@ -193,8 +193,8 @@ def test_partial_write_cleanup_and_retry(
     from unittest.mock import Mock
 
     from peptide_predictors import mumdia
+    from peptide_predictors.artifacts import checksum
     from peptide_predictors.library import export
-    from peptide_predictors.spectral import checksum
 
     parent = tmp_path / "saved"
     library(

@@ -40,7 +40,7 @@ The HTML file includes a snapshot of locally present weight files. Recreate it a
 }
 ```
 
-This example enables only MS2. In a supplied `predictors` object, omitted or null tasks are disabled. Omitting the entire object enables DeepLC RT, AlphaPeptDeep MS2 and IM2Deep. Without a preset, selection limits default to null. The `orbitrap`, `astral` and `timstof` presets select Lumos, Astral and timsTOF respectively and share illustrative bounds. Adjust them to your acquisition. Switching the starting point replaces the current settings.
+This example enables only MS2. In a supplied `predictors` object, omitted or null tasks are disabled. Omitting the entire object enables DeepLC RT, Altimeter MS2 and IM2Deep. Without a preset, selection limits default to null, and `library` replaces null fragment limits with its own defaults. The `orbitrap`, `astral` and `timstof` presets select AlphaPeptDeep with Lumos, Astral and timsTOF respectively. They use NCE 30, 30 and 35 and share illustrative bounds. Adjust them to your acquisition. Switching the starting point replaces the current settings.
 
 Use `config validate` for authoritative Pydantic validation of version, keys, types, bounds and model compatibility. JSON Schema supports editors but does not express every dependency between fields. Use `predict --dry-run` to also read the input and optional calibration Parquet, validate all selected rows against each adapter and verify weight hashes. A dry run never opens a model or creates the output directory.
 
@@ -121,17 +121,17 @@ For a scalar table, `evaluate_intensity` simply returns the stored values. A fix
 
 ## Spectral libraries
 
-Use `peptide-predictors library --fasta proteins.fasta --profile hye --format diann --out-lib targets.speclib.parquet`. Repeat `--fasta` to combine inputs. The command refuses to overwrite a file or directory. `--dry-run` counts target candidates before model filters and decoy pairing.
+Use `peptide-predictors library --fasta proteins.fasta --profile hye --format diann --out-lib targets.speclib.parquet`. Repeat `--fasta` to combine inputs. The command refuses to overwrite a file or directory. `--dry-run` counts target candidates before the limits shown under `filters` and before decoy pairing. Its `problems` list names missing weights, modifications that a model cannot predict and existing outputs. The command then exits with code 2.
 
 | Option | Role |
 |---|---|
 | `--profile` | Select a digest, including charges and modifications. The HYE profile selects human, yeast and E. coli and excludes `Cont_` entries. It uses trypsin, 7–30 residues, fixed carbamidomethyl C, charges 2 and 3, and precursor m/z 390–1010 |
-| `--config` | Supply prediction JSON. FASTA defaults are DeepLC, Altimeter and IM2Deep with Orbitrap fragment selection. RT and MS2 are required. Model filters can further reduce the digest |
-| `--format` | Choose `diann` (default), `mumdia`, `pioneer` or `parquet` independently of the digest. For example, `--profile mumdia` selects digestion settings and leaves the output format unchanged |
+| `--config` | Supply prediction JSON. FASTA defaults are DeepLC, Altimeter and IM2Deep with Orbitrap fragment selection. RT and MS2 are required. Fragment limits left out or set to null keep their library defaults. Model filters can further reduce the digest |
+| `--format` | Required. Choose `diann`, `mumdia`, `pioneer` or `parquet` independently of the digest. For example, `--profile mumdia` selects digestion settings and leaves the output format unchanged |
 | `--resume` | [Restart an interrupted four-point fit](sampling.md#resume-an-interrupted-build) using the original arguments |
 | `--out-lib` | Set a new file for DIA-NN or a new directory for MuMDIA, Pioneer or reusable Parquet |
 
-Fresh FASTA builds use **7–30 residues, one missed cleavage, precursor charges 1–4 and precursor m/z 300–1,800**, inclusive. These defaults apply without a profile and with `--profile default` or `--profile mumdia`. The profile still determines enzyme and modifications. Without a profile, the digest uses trypsin and no automatic modifications. The frozen `hye` profile keeps zero missed cleavages and its original limits. Explicit flags override defaults. A prepared digest keeps its saved settings.
+Fresh FASTA builds use **7–30 residues, one missed cleavage, precursor charges 1–4 and precursor m/z 300–1,800**, inclusive. These defaults apply without a profile and with `--profile default` or `--profile mumdia`. The profile still determines enzyme and modifications. Without a profile, the digest uses trypsin and fixed carbamidomethyl C. Use `--empty-fixed-mod` for unmodified cysteine, which Altimeter, UniSpec, Prosit 2020 HCD and Prosit 2023 timsTOF reject. DIA-NN advises a minimum charge of 2 for timsTOF data unless the acquisition selects charge 1 precursors. The frozen `hye` profile keeps zero missed cleavages and its original limits. Explicit flags override defaults. A prepared digest keeps its saved settings.
 
 The producer keeps ProForma ions and eligible protein origins. Each library records the model versions and hashes, settings, counts and RT scale. DeepLC is uncalibrated unless supplied with references. Precursor metadata stays in memory. Fragment selection streams complete spectrum groups. Packing orders spectra once. Paired writers use temporary space for retained fragments. Allow space for both targets and decoys, intermediate files and the final library.
 
@@ -167,7 +167,7 @@ The export report preserves `digest` and model exclusions under `excluded`. The 
 
 ### Build once and change energy offline
 
-The default FASTA workflow uses DeepLC, Altimeter and IM2Deep. To use AlphaPeptDeep for MS2, add `--ms2-model alphapeptdeep`. An explicit JSON model still takes effect. The raw `predict` command keeps its existing defaults. In the offline editor, choose **Library · Altimeter** and open **Runtime** for the FASTA options.
+The default FASTA workflow uses DeepLC, Altimeter and IM2Deep. To use AlphaPeptDeep for MS2, add `--ms2-model alphapeptdeep`. An explicit JSON model still takes effect. `predict` and `config init` use the same default models. In the offline editor, choose **Library · Altimeter** and open **Runtime** for the FASTA options.
 
 ```sh
 peptide-predictors library --fasta proteins.fasta --profile hye \

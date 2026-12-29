@@ -21,10 +21,10 @@ def test_shared(tmp_path: Path, synthetic: Path) -> None:
     prepared.receipt(dataset)
     cache = tmp_path / "cache"
     with pytest.raises(ValueError, match="either"):
-        library(fasta=[synthetic], digest_dir=dataset)
+        library(fasta=[synthetic], digest_dir=dataset, format="diann")
     with pytest.raises(ValueError, match="either"):
-        library(digest_dir=dataset, digestion=Digestion(profile="mumdia"))
-    library(digest_dir=dataset, dry_run=True)
+        library(digest_dir=dataset, digestion=Digestion(profile="mumdia"), format="diann")
+    library(digest_dir=dataset, format="diann", dry_run=True)
     for i in range(2):
         out = tmp_path / f"saved{i}"
         library(digest_dir=dataset, out_lib=out, format="parquet", shared_cache=cache)

@@ -184,3 +184,14 @@ def test_ms2_defaults(tmp_path: Path, dataset: Path) -> None:
     grid = [20, 23, 26, 29, 32, 35, 38, 41]
     source["overrides"] = {"collision_energy": {"mode": "spline", "grid": grid}}
     assert stages._config(source, "ms2", "unispec", None).collision_energy.grid == grid
+
+
+def test_instruments_share_properties(tmp_path: Path, dataset: Path) -> None:
+    folders = [tmp_path / name for name in ("lumos", "timstof")]
+    config = tmp_path / "timstof.json"
+    config.write_text(json.dumps({"instrument": {"name": "timsTOF", "nce": 35}}))
+    for folder, settings in zip(folders, (None, config), strict=True):
+        stages.prepare(digest_dir=dataset, out=folder, config=settings, ms2_model="prosit-2020-hcd")
+    records = [stages._read(folder, "prepared") for folder in folders]
+    assert records[0]["selection"] == records[1]["selection"]
+    assert records[1]["plan"]["settings"]["instrument"]["name"] == "timsTOF"

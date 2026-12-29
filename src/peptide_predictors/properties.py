@@ -17,7 +17,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 
 from . import _adapter, artifacts, ce  # pyright: ignore[reportPrivateUsage]
-from .spectral import checksum
+from .artifacts import checksum
 
 if TYPE_CHECKING:
     from .checkpoint import Workers
@@ -55,8 +55,6 @@ def predict(
     source: Path | None = None,
 ) -> str:
     """Write validated batches and return the physical scale for this property."""
-    from .generation import _batches  # pyright: ignore[reportPrivateUsage]
-
     calibration = None
     if task == "rt" and meta["calibration_sha256"]:
         ref = Path(meta["settings"]["predictors"]["rt"]["calibration"]).expanduser()
@@ -70,7 +68,7 @@ def predict(
         glob=False,
         columns=["id", "peptidoform", *adapter.fields],
     )
-    batches = _batches(
+    batches = ce.batches(
         targets,
         adapter,
         meta["batch_sizes"][task],

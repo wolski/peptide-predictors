@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **Breaking:** `library` requires `--format`. It previously wrote DIA-NN output by default.
+- **Breaking:** Fix carbamidomethylation on C by default in FASTA libraries without a profile. Refuse a digest that a selected model cannot predict before opening any model. Use `--empty-fixed-mod` for unmodified cysteine.
+- **Breaking:** Use Altimeter as the default MS2 model for `predict` and `config init`, as `library` already did. Presets name AlphaPeptDeep explicitly, stop at 30 residues and use NCE 35 for timsTOF.
+- Keep library fragment defaults for limits that a configuration omits or sets to null. An unedited `config init` file now builds the same library as no configuration.
+- List missing weights, incompatible modifications and existing outputs under `problems` in `library --dry-run` and exit with code 2.
+- Reject `--nce` for models with a fixed energy. Report a missing FASTA without a traceback.
+- Leave instrument settings out of prepared targets so that selections for different instruments can share RT and mobility.
+- Describe every option of `rt`, `im`, `ms2`, `splines`, `predict` and `models` in the command help. Remove circular imports between library modules.
+
 - Store one Float32 intensity per fragment and collision energy, verify aligned blocks and pack complete spectra in target m/z order. Assemble self-contained libraries by sharing immutable MS2 files where supported.
 - Add `repack --lib legacy --out-lib compact` for offline conversion. Keep version 1 libraries readable. Start a fresh workspace for version 4 checkpoints and version 2 stages.
 - Stream MuMDIA fragments through a single compact temporary file for mass-ordered libraries. Preserve global target counts, tie order and numerical precision.

@@ -20,6 +20,7 @@ def _verify_wheel(wheel: Path) -> None:
             "peptide_predictors/cli.py",
             "peptide_predictors/stages.py",
             "peptide_predictors/allocation.py",
+            "peptide_predictors/chemistry.py",
             "peptide_predictors/artifacts.py",
             "peptide_predictors/prepared.py",
             "peptide_predictors/properties.py",

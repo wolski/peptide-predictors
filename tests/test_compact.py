@@ -12,10 +12,12 @@ import pytest
 from polars.testing import assert_frame_equal
 
 from peptide_predictors import compact, mumdia
+from peptide_predictors.artifacts import checksum
 from peptide_predictors.cli import main
+from peptide_predictors.compact import candidates
 from peptide_predictors.config import Fragments
 from peptide_predictors.library import Digestion, export, library, repack
-from peptide_predictors.spectral import FILES, ORIGINS, Spectra, candidates, checksum
+from peptide_predictors.spectral import FILES, ORIGINS, Spectra
 
 if TYPE_CHECKING:
     from pathlib import Path

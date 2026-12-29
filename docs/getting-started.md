@@ -37,7 +37,7 @@ FASTA
 peptide-predictors library --fasta proteins.fasta --profile hye --format mumdia --dry-run
 ```
 
-The HYE example selects human, yeast and E. coli entries and excludes contaminants with the `Cont_` prefix. It uses trypsin, 7–30 residues, fixed carbamidomethyl C, charges 2 and 3 and m/z 390–1010. Expect seven unique peptides and nine precursors before model filters and decoy pairing. A dry run counts candidates without loading weights. For other organisms, use the [explicit digestion options](mumdia.md#build-on-the-library-host).
+The HYE example selects human, yeast and E. coli entries and excludes contaminants with the `Cont_` prefix. It uses trypsin, 7–30 residues, fixed carbamidomethyl C, charges 2 and 3 and m/z 390–1010. Expect seven unique peptides and nine precursors before model filters and decoy pairing. A dry run counts candidates without opening a model. Until the weights are installed, it lists them under `problems` and exits with code 2. For other organisms, use the [explicit digestion options](mumdia.md#build-on-the-library-host).
 
 ## Build and export
 
