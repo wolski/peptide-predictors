@@ -26,6 +26,8 @@ def _verify_wheel(wheel: Path) -> None:
             "peptide_predictors/ce.py",
             "peptide_predictors/checkpoint.py",
             "peptide_predictors/library.py",
+            "peptide_predictors/export_selection.py",
+            "peptide_predictors/mumdia.py",
             "peptide_predictors/editor.html",
             "peptide_predictors/editor.css",
             "peptide_predictors/editor.js",

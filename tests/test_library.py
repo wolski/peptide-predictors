@@ -13,6 +13,44 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 
+@pytest.mark.parametrize("profile", [[], ["--profile", "default"], ["--profile", "mumdia"]])
+def test_library_precursor_limits(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], profile: list[str]
+) -> None:
+    fasta = tmp_path / "input.fasta"
+    fasta.write_text(">sp|P1|ONE_HUMAN\nAAAACLDKWGDIEFPPPFGR\n")
+    args = ["library", "--fasta", str(fasta), "--dry-run", *profile]
+    main(args)
+    request = json.loads(capsys.readouterr().out)["request"]
+    assert request["digestion"]["missed_cleavages"] == 1
+    assert request["peptides"]["min_length"] == 7
+    assert request["peptides"]["max_length"] == 30
+    assert request["precursors"]["charges"] == [1, 2, 3, 4]
+    assert request["precursors"]["min_mz"] == 300
+    assert request["precursors"]["max_mz"] == 1800
+    assert request["digestion"]["enzyme"] == ("trypsin_p" if "mumdia" in profile else None)
+
+    main(
+        [
+            *args,
+            "--missed-cleavages",
+            "0",
+            "--max-pep-len",
+            "20",
+            "--min-pr-charge",
+            "2",
+            "--max-pr-mz",
+            "1200",
+        ]
+    )
+    custom = json.loads(capsys.readouterr().out)["request"]
+    assert custom["digestion"]["missed_cleavages"] == 0
+    assert custom["peptides"]["max_length"] == 20
+    assert custom["precursors"]["charges"] == [2, 3, 4]
+    assert custom["precursors"]["min_mz"] == 300
+    assert custom["precursors"]["max_mz"] == 1200
+
+
 def test_library_arguments(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     fasta = tmp_path / "proteins.fasta"
     fasta.write_text(">sp|P1|A_HUMAN\nAAAACMDK\n")
@@ -76,7 +114,13 @@ def test_profile_is_independent_of_writer(
     fasta = tmp_path / "input.fasta"
     fasta.write_text(">sp|P1|ONE_HUMAN\nAAAACLDKWGDIEFPPPFGR\n")
     main(["library", "--fasta", str(fasta), "--profile", "hye", "--format", name, "--dry-run"])
-    assert json.loads(capsys.readouterr().out)["counts"]["precursors"] == 3
+    result = json.loads(capsys.readouterr().out)
+    assert result["counts"]["precursors"] == 3
+    request = result["request"]
+    assert request["digestion"]["missed_cleavages"] == 0
+    assert request["precursors"]["charges"] == [2, 3]
+    assert request["precursors"]["min_mz"] == 390
+    assert request["precursors"]["max_mz"] == 1010
     assert list(tmp_path.iterdir()) == [fasta]
 
 
@@ -156,10 +200,10 @@ def test_pair_order_and_missing_partner() -> None:
     assert result["precursor_mz"].to_list() == [400.0] * 4 + [410.0] * 2
 
 
-def test_mumdia_counts_distinct_targets_per_bin() -> None:
+def test_mumdia_counts_distinct_targets_per_bin(tmp_path: Path) -> None:
     import polars as pl
 
-    from peptide_predictors.mumdia import _cardinality
+    from peptide_predictors.mumdia import _bin, _cardinality
 
     peaks = pl.DataFrame(
         {
@@ -167,7 +211,12 @@ def test_mumdia_counts_distinct_targets_per_bin() -> None:
             "Product.Mz": [100.001, 100.002, 199.999, 100.0, 204.0, 100.003, 200.0],
         }
     )
-    assert _cardinality(peaks.lazy()).collect()["cardinality"].to_list() == [2, 2, 1, 2, 0, 2, 1]
+    pieces = [tmp_path / "first.parquet", tmp_path / "second.parquet"]
+    peaks.head(5).write_parquet(pieces[0])
+    peaks.tail(2).write_parquet(pieces[1])
+    counts = _cardinality([[p] for p in pieces])
+    joined = peaks.with_columns(_bin()).join(counts, on="bin", how="left", maintain_order="left")
+    assert joined["cardinality"].fill_null(0).to_list() == [2, 2, 1, 2, 0, 2, 1]
 
 
 def test_invalid_engine_input(tmp_path: Path) -> None:

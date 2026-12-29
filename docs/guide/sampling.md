@@ -45,7 +45,9 @@ Native Altimeter, MS²PIP, fixed-energy builds and explicit longer grids use one
 For multiple models, run the following once in the same environment as library generation. Keep the original FASTA accessible at the recorded path. The receipt binds the producer version and manifest to the dataset. Generating the digest needs no model weights.
 
 ```sh
-python -m protein_fasta.cli precursors --fasta proteins.fasta --profile mumdia --out digest
+python -m protein_fasta.cli precursors --fasta proteins.fasta --profile mumdia \
+  --min-pep-len 7 --max-pep-len 30 --missed-cleavages 1 \
+  --min-pr-charge 1 --max-pr-charge 4 --min-pr-mz 300 --max-pr-mz 1800 --out digest
 python -c 'from pathlib import Path; from peptide_predictors.prepared import receipt; receipt(Path("digest"))'
 ```
 

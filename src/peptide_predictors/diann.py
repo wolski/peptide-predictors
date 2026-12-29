@@ -135,6 +135,10 @@ def write_library(
                 raise ValueError(msg)
             writer.write_table(batch.to_arrow().cast(schema))
             rows += batch.height
+        if "export_selection" in provenance:
+            provenance["filtered_targets"] = (
+                provenance["export_selection"]["selected_targets"] - count
+            )
         provenance.update(precursors=count, targets=count, decoys=0, fragments=rows)
         writer.add_key_value_metadata({"peptide-predictors": json.dumps(provenance)})
     if not rows:

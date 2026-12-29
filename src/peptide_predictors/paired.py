@@ -167,20 +167,6 @@ class PairedWriter(ABC):
         if ions["Protein.Ids"].null_count():
             msg = "missing protein origin"
             raise ValueError(msg)
-        peaks = peaks.join(
-            ions.lazy().select(
-                "id", "candidate_id", pl.col("sequence").str.len_chars().alias("length")
-            ),
-            on="id",
-            validate="m:1",
-        ).sort("candidate_id", "score", "source_order", descending=[False, True, False])
-        if (
-            peaks.select((pl.col("Fragment.Series.Number") >= pl.col("length")).any())
-            .collect()
-            .item()
-        ):
-            msg = "fragment ordinal outside peptide"
-            raise ValueError(msg)
         provenance.update(
             targets=ions.height // 2,
             decoys=ions.height // 2,
@@ -202,4 +188,4 @@ class PairedWriter(ABC):
         target: Path,
         provenance: dict[str, Any],
     ) -> None:
-        """Serialize the selected paired precursors and their sorted fragments."""
+        """Serialize the selected paired precursors and the selected fragment scan."""

@@ -131,10 +131,39 @@ Use `peptide-predictors library --fasta proteins.fasta --profile hye --format di
 | `--resume` | [Restart an interrupted four-point fit](sampling.md#resume-an-interrupted-build) using the original arguments |
 | `--out-lib` | Set a new file for DIA-NN or a new directory for MuMDIA, Pioneer or reusable Parquet |
 
-The default digest without a profile uses trypsin, zero missed cleavages, length 7–50, charges 2 and 3 and no automatic modifications. Use the help for charge, neutral mass, peptide length, modification and m/z limits. Supply both charge limits together. Choose a digest compatible with the models. Command-line fragment m/z limits override JSON.
+Fresh FASTA builds use **7–30 residues, one missed cleavage, precursor charges 1–4 and precursor m/z 300–1,800**, inclusive. These defaults apply without a profile and with `--profile default` or `--profile mumdia`. The profile still determines enzyme and modifications. Without a profile, the digest uses trypsin and no automatic modifications. The frozen `hye` profile keeps zero missed cleavages and its original limits. Explicit flags override defaults. A prepared digest keeps its saved settings.
 
 The producer keeps ProForma ions and eligible protein origins. Each library records the model versions and hashes, settings, counts and RT scale. DeepLC is uncalibrated unless supplied with references. Precursor metadata stays in memory. Fragment selection streams complete spectrum groups. Paired writers use temporary disk space for ordering. Allow space for both targets and decoys, intermediate files and the final library.
 
+
+### Predict broadly and export a subset
+
+Choose the largest precursor set you expect to need when running `library`. A later `export` can narrow it and choose an energy without the FASTA, weights or prediction runtimes. This example uses Altimeter and requires staged weights only for the first command.
+
+```sh
+peptide-predictors library --fasta proteins.fasta --profile mumdia \
+  --format parquet --ms2-model altimeter --prepare-for mumdia \
+  --min-pep-len 5 --max-pep-len 40 --missed-cleavages 1 \
+  --min-pr-charge 1 --max-pr-charge 5 --min-pr-mz 300 --max-pr-mz 1800 \
+  --out-lib predictions
+
+peptide-predictors export --lib predictions --format mumdia \
+  --min-pep-len 7 --max-pep-len 30 --min-pr-charge 1 --max-pr-charge 4 \
+  --min-pr-mz 300 --max-pr-mz 1800 --nce 30 --out-lib mumdia30
+```
+
+| Setting | Prediction | Export |
+|---|---|---|
+| FASTA, enzyme, missed cleavages and modifications | Define the available chemical forms | Inherited |
+| Peptide length, charge and precursor m/z | Define the candidate set, subject to model limits | Optional inclusive bounds on the targets |
+| Energy | Save a curve or a fixed spectrum | Evaluate within the supported domain |
+| Fragment m/z and ranking | Supply defaults | Override with `--min-fr-mz`, `--max-fr-mz`, `--top-n`, `--min-fragments` and `--min-relative-intensity` |
+
+Omitted precursor bounds inherit the saved coverage. The Prosit 2020 HCD and Prosit 2025 40PTM models cap length at 30 even when the digest includes longer peptides. Export rejects wider limits, unavailable charge states, empty selections and unsupported energies. For example, a library predicted at charges 2 and 3 needs new predictions to include 1 and 4.
+
+Export counts residues without modification tags and applies charge and m/z limits to targets before ranking fragments. Each linked decoy follows its target. DIA-NN uses targets alone. The saved library remains unchanged. Write every export to a new destination.
+
+The export report preserves `digest` and model exclusions under `excluded`. The `export_selection` section gives prediction bounds, observed charges, requested and resolved limits, and the number of targets selected and excluded. For paired formats, subtract `unpairable_targets` and `filtered_pairs` from `selected_targets` to obtain final `targets`. For DIA-NN subtract `filtered_targets`. The reported `precursors` includes the surviving decoys.
 
 ### Build once and change energy offline
 
@@ -187,6 +216,8 @@ peptide-predictors library --fasta proteins.fasta --profile hye --format mumdia 
 Supply `paired/lib_precursors.parquet` and `paired/lib_fragments.parquet` together. See [how to run MuMDIA with these files](../mumdia.md#search-on-the-mumdia-host). The precursor table is ordered by target m/z. Each decoy retains the target's charge, protein annotations, precursor m/z, RT and optional mobility. The writer marks its protein and peptidoform with `DECOY_` after inference. Fragments have their own m/z and predicted intensities. Cardinality counts distinct target precursors per 0.01 Da bin, so a bin containing only decoys has cardinality zero.
 
 The MuMDIA writer uses C-terminal-preserving reversal with deterministic shuffle retries. Both paired formats avoid I/L-equivalent collisions, move localized modifications with their residues and predict intact b/y spectra with the same model for both members. If a pair cannot be formed or one partner fails fragment selection, the writer drops the entire pair. See `manifest.json` for unpairable targets and filtered pairs. Charges and modification variants share a permutation per stripped sequence.
+
+MuMDIA export partitions selected fragments on the destination volume, sorts one range of candidate IDs at a time and combines distinct target counts across all ranges. Allow temporary disk space for the selected fragments and their compressed partitions. Temporary partitions are removed on success or a handled failure. The two output files keep their original schemas and order.
 
 ### Pioneer
 

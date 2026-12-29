@@ -74,3 +74,23 @@ def test_failed_curve_reload(
             out_lib=tmp_path / "bad.poin",
         )
     assert julia.call_count == 2
+
+
+def test_pioneer_checks_ordinal(tmp_path: Path, peaks: pl.DataFrame) -> None:
+    ions = pl.DataFrame(
+        {
+            "id": [1, 2],
+            "candidate_id": [0, 1],
+            "sequence": ["ABK", "BAK"],
+            "charge": [2, 2],
+            "n_fragments": [1, 1],
+        }
+    )
+    with pytest.raises(ValueError, match="ordinal"):
+        Pioneer().export(
+            tmp_path,
+            ions,
+            peaks.lazy().with_columns(pl.lit(3).alias("Fragment.Series.Number")),
+            tmp_path,
+            {"digest": {"request": {"digestion": {"specificity": "full"}}}},
+        )

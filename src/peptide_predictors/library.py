@@ -15,7 +15,7 @@ from typing import Annotated, Any, Literal
 import polars as pl
 from cyclopts import Parameter
 
-from . import allocation, artifacts, checkpoint, prepared
+from . import allocation, artifacts, checkpoint, export_selection, prepared
 from .config import CollisionEnergy, PredictionConfig, capabilities, load_config, preset
 from .core import check_nce
 from .diann import Diann
@@ -32,14 +32,14 @@ class Digestion:
     """Options interpreted by the installed protein-fasta producer.
 
     Args:
-        profile: Select default, HYE benchmark or MuMDIA target settings.
+        profile: Select default or MuMDIA chemistry, or the frozen HYE benchmark settings.
         enzyme: Named protease instead of a custom cut rule.
         cut: DIA-NN cleavage pairs, e.g. K*,R*,!*P.
         specificity: Full, semi or non-specific digestion.
-        missed_cleavages: Maximum missed cleavage sites.
+        missed_cleavages: Maximum missed cleavage sites (default 1, HYE 0).
         met_excision: Also consider removal of the initiator methionine.
-        min_pep_len: Minimum stripped peptide length.
-        max_pep_len: Maximum stripped peptide length.
+        min_pep_len: Minimum stripped peptide length (default 7).
+        max_pep_len: Maximum stripped peptide length (default 30).
         min_mass_da: Minimum neutral mass including modifications.
         max_mass_da: Maximum neutral mass including modifications.
         fixed_mod: Fixed UniMod assignment, e.g. UniMod:4,57.021464,C. Repeatable.
@@ -48,10 +48,10 @@ class Digestion:
         var_combinations: Stop higher modification levels after this many combinations.
         max_forms: Maximum distinct forms per sequence.
         no_cut_after_mod: Prevent cleavage after this variable UniMod assignment.
-        min_pr_charge: Minimum charge, paired with --max-pr-charge.
-        max_pr_charge: Maximum charge, paired with --min-pr-charge.
-        min_pr_mz: Inclusive lower precursor m/z limit.
-        max_pr_mz: Inclusive upper precursor m/z limit.
+        min_pr_charge: Minimum charge (default 1, HYE 2).
+        max_pr_charge: Maximum charge (default 4, HYE 3).
+        min_pr_mz: Inclusive lower precursor m/z limit (default 300, HYE 390).
+        max_pr_mz: Inclusive upper precursor m/z limit (default 1800, HYE 1010).
         max_precursors: Stop above this many candidate ions before mass filtering.
     """
 
@@ -78,10 +78,12 @@ class Digestion:
     max_precursors: int | None = None
 
     def arguments(self) -> list[str]:
-        """Pass explicit options to the producer without copying defaults or chemistry."""
+        """Apply library limits to fresh FASTA input, preserving the frozen HYE profile."""
         args: list[str] = []
         for field in fields(self):
             value: str | float | int | bool | list[str] | None = getattr(self, field.name)
+            if value is None and self.profile != "hye":
+                value = _LIBRARY_LIMITS.get(field.name)
             flag = "--" + field.name.replace("_", "-")
             if isinstance(value, bool):
                 args.append(flag if value else "--no-" + flag[2:])
@@ -92,6 +94,15 @@ class Digestion:
         return args
 
 
+_LIBRARY_LIMITS = {
+    "missed_cleavages": 1,
+    "min_pep_len": 7,
+    "max_pep_len": 30,
+    "min_pr_charge": 1,
+    "max_pr_charge": 4,
+    "min_pr_mz": 300,
+    "max_pr_mz": 1800,
+}
 _DEFAULT_DIGESTION = Digestion()
 
 
@@ -197,6 +208,11 @@ def _resolve(  # noqa: PLR0913, PLR0917 - keep existing CLI or adapter parameter
     if set(cfg.fragments.ion_types or []) - {"b", "y"}:
         msg = "library writers support only b/y ions"
         raise ValueError(msg)
+    # A broad shared digest can exceed an individual model's supported lengths.
+    low, high, charges = export_selection.model_limits(cfg)
+    cfg.peptides.min_length = cfg.peptides.min_length or low
+    cfg.peptides.max_length = cfg.peptides.max_length or high
+    cfg.precursors.charges = cfg.precursors.charges or charges
     return PredictionConfig.model_validate(cfg.model_dump())
 
 
@@ -207,6 +223,7 @@ def _write_engine(
     cfg: PredictionConfig,
     stage: Path,
     origin: Path | None,
+    limits: export_selection.Limits | None = None,
 ) -> dict[str, Any]:
     writer = WRITERS[engine]()
     writer.configure(cfg)
@@ -215,6 +232,9 @@ def _write_engine(
         msg = f"missing {engine} decoys: rebuild with --prepare-for {engine}"
         raise ValueError(msg)
     rows = source.ions.filter(pl.col("role").is_in(["target", engine]))
+    selection = None
+    if limits is not None:
+        rows, selection = export_selection.select(rows, cfg, meta["digest"]["request"], limits)
     if engine != "diann":
         rows = rows.filter(pl.len().over("pair") == PAIR_SIZE)
     if rows.is_empty():
@@ -233,6 +253,9 @@ def _write_engine(
         raise ValueError(msg)
     request = stage / "selected-ions.parquet"
     rows.with_columns((pl.col("role") != "target").alias("decoy")).write_parquet(request)
+    selected = selection["selected_targets"] if selection else meta["targets"]
+    unpairable = selected - rows.height // 2 if engine != "diann" else 0
+    del rows
     output = stage / "projected.parquet"
     _producer("convert-precursors", request, "--format", engine, "--out", output)
     projected = pl.read_parquet(output, glob=False)
@@ -249,8 +272,10 @@ def _write_engine(
         settings=cfg.model_dump(exclude={"output"}),
         collision_energy=info,
         normalization="base peak per retained precursor",
-        unpairable_targets=meta["targets"] - rows.height // 2 if engine != "diann" else 0,
+        unpairable_targets=unpairable,
     )
+    if selection is not None:
+        detail["export_selection"] = selection
     if origin is not None:
         detail.update(library=str(origin), library_sha256=checksum(origin / "manifest.json"))
     peaks = source.selected(projected, cfg.fragments, nce, area=area)
@@ -268,13 +293,45 @@ def export(  # noqa: PLR0913 - keep existing CLI or adapter parameters
     format: Engine,
     out_lib: Path,
     nce: float | None = None,
+    min_pep_len: int | None = None,
+    max_pep_len: int | None = None,
+    min_pr_charge: int | None = None,
+    max_pr_charge: int | None = None,
+    min_pr_mz: float | None = None,
+    max_pr_mz: float | None = None,
     min_fr_mz: float | None = None,
     max_fr_mz: float | None = None,
     top_n: int | None = None,
     min_fragments: int | None = None,
     min_relative_intensity: float | None = None,
 ) -> None:
-    """Export saved library predictions offline. Never load models or digest the FASTA."""
+    """Export saved predictions offline. Omitted precursor limits inherit saved coverage.
+
+    Args:
+        lib: Reusable prediction directory.
+        format: DIA-NN, MuMDIA or Pioneer.
+        out_lib: New destination outside the prediction directory.
+        nce: Collision energy within the saved domain.
+        min_pep_len: Minimum unmodified residue count, inclusive.
+        max_pep_len: Maximum unmodified residue count, inclusive.
+        min_pr_charge: Minimum target precursor charge, inclusive.
+        max_pr_charge: Maximum target precursor charge, inclusive.
+        min_pr_mz: Minimum target precursor m/z, inclusive.
+        max_pr_mz: Maximum target precursor m/z, inclusive.
+        min_fr_mz: Minimum fragment m/z.
+        max_fr_mz: Maximum fragment m/z.
+        top_n: Maximum fragments per precursor.
+        min_fragments: Minimum surviving fragments per precursor.
+        min_relative_intensity: Minimum score relative to the strongest fragment.
+    """
+    limits = export_selection.Limits(
+        min_pep_len=min_pep_len,
+        max_pep_len=max_pep_len,
+        min_pr_charge=min_pr_charge,
+        max_pr_charge=max_pr_charge,
+        min_pr_mz=min_pr_mz,
+        max_pr_mz=max_pr_mz,
+    )
     WRITERS[format]().validate(out_lib)
     _available(out_lib)
     if out_lib.resolve().is_relative_to(lib.resolve()):
@@ -306,7 +363,7 @@ def export(  # noqa: PLR0913 - keep existing CLI or adapter parameters
         cfg = PredictionConfig.model_validate(cfg.model_dump())
         out_lib.parent.mkdir(parents=True, exist_ok=True)
         with TemporaryDirectory(dir=out_lib.parent) as tmp:
-            report = _write_engine(source, format, out_lib, cfg, Path(tmp), lib)
+            report = _write_engine(source, format, out_lib, cfg, Path(tmp), lib, limits)
     except (KeyError, IndexError, TypeError, pl.exceptions.PolarsError) as exc:
         msg = f"invalid spectral library: {exc}"
         raise ValueError(msg) from exc
@@ -430,13 +487,13 @@ def library(  # noqa: PLR0913 - keep existing CLI or adapter parameters
         msg = "library requires prediction and spectral-library generation"
         raise ValueError(msg)
     cfg = _resolve(config, format, fast, ms2_model, nce, prepare_for, min_fr_mz, max_fr_mz)
-    if bool(fasta) == bool(digest_dir) or (digest_dir and digestion.arguments()):
+    if bool(fasta) == bool(digest_dir) or (digest_dir and digestion != _DEFAULT_DIGESTION):
         msg = "supply either --fasta with digestion options or --digest-dir alone"
         raise ValueError(msg)
     args = [
         "precursors",
         *[v for path in fasta or [] for v in ("--fasta", str(path))],
-        *digestion.arguments(),
+        *(digestion.arguments() if fasta else []),
     ]
     if resume and cfg.library.fast:
         msg = "--resume requires a persistent library"

@@ -125,6 +125,20 @@ class Pioneer(PairedWriter):
         if request["digestion"]["specificity"] != "full":
             msg = "Pioneer export requires fully specific digestion"
             raise ValueError(msg)
+        peaks = peaks.join(
+            ions.lazy().select(
+                "id", "candidate_id", pl.col("sequence").str.len_chars().alias("length")
+            ),
+            on="id",
+            validate="m:1",
+        ).sort("candidate_id", "score", "source_order", descending=[False, True, False])
+        if (
+            peaks.select((pl.col("Fragment.Series.Number") >= pl.col("length")).any())
+            .collect()
+            .item()
+        ):
+            msg = "fragment ordinal outside peptide"
+            raise ValueError(msg)
         stage = target.parent
         source = origins(dataset).collect()
         proteins = source.select(

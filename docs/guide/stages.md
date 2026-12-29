@@ -7,7 +7,9 @@ Digest once. Each predictor reads the same selected targets. RT and ion mobility
 Install the package and [stage the weights](../models.md) for the three predictors. Weight installation may use the network. The commands below run offline. Only the prediction steps need the selected model runtimes and weights. For Pioneer.jl, follow the [Julia setup](../pioneer.md) before making decoys or exporting.
 
 ```sh
-python -m protein_fasta.cli precursors --fasta proteins.fasta --profile mumdia --out digest
+python -m protein_fasta.cli precursors --fasta proteins.fasta --profile mumdia \
+  --min-pep-len 7 --max-pep-len 30 --missed-cleavages 1 \
+  --min-pr-charge 1 --max-pr-charge 4 --min-pr-mz 300 --max-pr-mz 1800 --out digest
 printf '%s\n' '{"peptides":{"max_length":30}}' > prosit.json
 peptide-predictors prepare --digest-dir digest --config prosit.json \
   --ms2-model prosit-2025-40ptm --prepare-for mumdia --out prepared
@@ -64,7 +66,7 @@ To repair the original NCE 28, pass `--nce 28` alone with `--layout ms2`. A repl
 | New RT model or calibration, or a new IM model | Rerun that property, then assemble and export. Use a fresh destination for each changed product. |
 | Interrupted MS2 with a sealed checkpoint | Repeat the same MS2 command with `--resume`. Verified completed energies are reused. |
 | New MS2 model compatible with the same targets | Run MS2 and any required fit, then assemble and export with the existing properties. |
-| New FASTA, filters or incompatible target selection | Regenerate the digest if its inputs changed. Prepare the selection again and regenerate the affected predictions. |
-| Different fragment ranking, threshold or export energy | Repeat `export` on the saved library within its supported range. |
+| New FASTA, digestion, chemistry or wider target selection | Regenerate the digest if its inputs changed. Prepare the selection again and regenerate the affected predictions. |
+| Narrower [precursor bounds](index.md#predict-broadly-and-export-a-subset), different fragment ranking, threshold or export energy | Repeat `export` on the saved library within its supported range. |
 
 An incomplete directory without a stage receipt cannot be assembled. For interrupted steps other than MS2, use a fresh destination. Successful staged builds keep their intermediates. The single-command workflow still cleans its private workspace.
