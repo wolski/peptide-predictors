@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import shutil
 import sys
@@ -73,12 +74,7 @@ def _layout(batch: pa.Table, model: Any, excluded: dict[str, int]) -> tuple[pa.T
     slots = pa.ListArray.from_arrays(
         pa.array(offsets, type=pa.int32()), pa.array(peaks["slot"].to_numpy(), type=pa.int32())
     )
-    definitions = peaks.select(
-        pl.col("id").cast(pl.Int64).alias("spectrum_id"),
-        (pl.col("id").cum_count().over("id") - 1).cast(pl.UInt32).alias("fragment_id"),
-        "annotation",
-        "mz",
-    )
+    definitions = peaks.select("annotation", "mz")
     return batch.append_column("slots", slots), definitions.to_arrow()
 
 
@@ -243,12 +239,10 @@ def _write_blocks(
     progress.report(0, "waiting for layout")
     done = rows = 0
     schema = pa.schema(
-        [("spectrum_id", pa.int64()), ("fragment_id", pa.uint32()), ("intensity", pa.float32())],
+        [("intensity", pa.float32())],
         metadata={"nce": str(nce)},
     )
-    with pq.ParquetWriter(
-        out, schema, compression="zstd", use_dictionary=["spectrum_id", "fragment_id"]
-    ) as writer:
+    with pq.ParquetWriter(out, schema, compression="zstd", use_dictionary=False) as writer:
         for idx, (table, counts) in enumerate(_blocks(root)):
             count, expected = meta["ce_blocks"][idx] if "ce_blocks" in meta else counts
             if not idx:
@@ -261,20 +255,15 @@ def _write_blocks(
             if len(table) != count or len(intensity) != expected:
                 msg = f"energy block {idx} differs from the shared layout"
                 raise ValueError(msg)
-            lengths = np.asarray(
-                cast("pa.ListArray[Any]", table["slots"].combine_chunks()).value_lengths(),
-                dtype=np.int64,
-            )
-            ids = np.repeat(np.asarray(table["id"], dtype=np.int64), lengths)
-            ranks = np.arange(expected) - np.repeat(lengths.cumsum() - lengths, lengths)
-            block = pa.Table.from_arrays(
-                [pa.array(ids), pa.array(ranks, type=pa.uint32()), pa.array(intensity)],
-                schema=schema,
+            block = pa.Table.from_arrays([pa.array(intensity)], schema=schema)
+            writer.add_key_value_metadata(
+                {f"block-{idx}": hashlib.sha256(intensity.tobytes()).hexdigest()}
             )
             writer.write_table(block, row_group_size=expected)
             done += len(table)
             rows += expected
             progress.report(done)
+        writer.add_key_value_metadata({"layout": checksum(root / "layout.json")})
     progress.report(done, "complete")
     return rows
 
@@ -346,17 +335,21 @@ def valid(root: Path, index: int, meta: dict[str, Any], directory: Path | None =
 
 
 def _read_sample(
-    stream: pq.ParquetFile, idx: int, definitions: pa.Table, nce: float
+    stream: pq.ParquetFile, idx: int, definitions: pa.Table, nce: float, footer: dict[bytes, bytes]
 ) -> NDArray[np.float32]:
     block = stream.read_row_group(idx, use_threads=False)
-    keys = ["spectrum_id", "fragment_id"]
+    values = np.asarray(block["intensity"], dtype=np.float32)
     if (
-        not block.select(keys).equals(definitions.select(keys))
+        block.schema.names != ["intensity"]
+        or block.schema.field("intensity").type != pa.float32()
+        or len(block) != len(definitions)
         or float(stream.schema_arrow.metadata[b"nce"]) != nce
+        or footer.get(f"block-{idx}".encode())
+        != hashlib.sha256(values.tobytes()).hexdigest().encode()
     ):
         msg = f"fragment identities or NCE differ in energy block {idx}"
         raise ValueError(msg)
-    return np.asarray(block["intensity"], dtype=np.float32)
+    return values
 
 
 def merge(
@@ -376,6 +369,11 @@ def merge(
     if any(f.num_row_groups != len(meta["ce_blocks"]) for f in streams):
         msg = "incomplete CE intensity stream"
         raise ValueError(msg)
+    layout = checksum(root / "layout.json").encode()
+    footers = [f.metadata.metadata or {} for f in streams]
+    if any(footer.get(b"layout") != layout for footer in footers):
+        msg = "fragment identities differ from the shared layout"
+        raise ValueError(msg)
     progress = artifacts.Progress(
         output or root,
         "fit",
@@ -391,10 +389,18 @@ def merge(
             msg = f"invalid fragment count for block {idx}"
             raise ValueError(msg)
         samples = [
-            _read_sample(stream, idx, block, nce) for stream, nce in zip(streams, grid, strict=True)
+            _read_sample(stream, idx, block, nce, footer)
+            for stream, nce, footer in zip(streams, grid, footers, strict=True)
         ]
-        block = block.rename_columns(["id", "fragment_id", "annotation", "mz"])
-        ids = np.asarray(block["id"], dtype=np.int64)
+        inputs = pq.ParquetFile(root / f"block-{idx:06d}" / "inputs.parquet").read(
+            columns=["id", "slots"], use_threads=False
+        )
+        slots = cast("pa.ListArray[Any]", inputs["slots"].combine_chunks())
+        ids = np.repeat(
+            np.asarray(inputs["id"], dtype=np.int64),
+            np.asarray(slots.value_lengths(), dtype=np.int64),
+        )
+        block = block.append_column("id", pa.array(ids))
         start = 0
         while start < count:
             stop = min(start + FIT_ROWS, count)

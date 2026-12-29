@@ -20,7 +20,7 @@ from loguru import logger
 from . import _adapter, core, stages  # pyright: ignore[reportPrivateUsage]
 from .config import PredictionConfig, Preset, load_config
 from .config import preset as make_preset
-from .library import export, library
+from .library import export, library, repack
 from .registry import MODELS, install, verify
 from .ui import write_editor
 from .workflow import predict as run_config
@@ -30,6 +30,7 @@ config_app = cyclopts.App(name="config", help="Create, edit and validate JSON se
 app.command(config_app)
 app.command(library)
 app.command(export)
+app.command(repack)
 app.command(stages.prepare)
 app.command(stages.fit)
 app.command(stages.assemble)

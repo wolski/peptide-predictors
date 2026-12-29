@@ -2,11 +2,15 @@
 
 ## Unreleased
 
+- Store one Float32 intensity per fragment and collision energy, verify aligned blocks and pack complete spectra in target m/z order. Assemble self-contained libraries by sharing immutable MS2 files where supported.
+- Add `repack --lib legacy --out-lib compact` for offline conversion. Keep version 1 libraries readable. Start a fresh workspace for version 4 checkpoints and version 2 stages.
+- Stream MuMDIA fragments through a single compact temporary file for mass-ordered libraries. Preserve global target counts, tie order and numerical precision.
+
 - Set fresh FASTA library defaults to lengths 7–30, one missed cleavage, charges 1–4 and precursor m/z 300–1,800. Keep the frozen HYE profile and prepared digests unchanged. Apply predictor limits before inference.
 - Allow independent, inclusive length, charge and precursor m/z limits on saved-library exports, with coverage and exclusions in the export report. Omitted limits inherit the saved window.
 - Reduce MuMDIA fragment export memory by sorting compressed ranges on the destination volume and counting distinct targets globally. This requires additional temporary disk space.
 
-- Add `prepare`, `rt --prepared`, `im --prepared`, `ms2 --prepared`, `fit` and `assemble` for independent, reusable library stages. Support replacement of individual collision energies and model-free fitting and assembly. Key each energy by spectrum and fragment in Parquet. Use a fresh destination for unfinished builds from checkpoint versions 1 and 2.
+- Add `prepare`, `rt --prepared`, `im --prepared`, `ms2 --prepared`, `fit` and `assemble` for independent, reusable library stages. Support replacement of individual collision energies and model-free fitting and assembly. Use a shared spectrum and fragment layout for all energies.
 
 - Start RT, optional mobility and MS2 preparation together within one library budget. Four-energy workers consume completed blocks as they appear. Assembly waits for verified properties and fitted fragments.
 - Reuse a verified protein-fasta dataset with `--digest-dir` and share identical selections and property predictions with `--shared-cache`.

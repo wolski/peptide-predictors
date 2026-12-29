@@ -27,7 +27,8 @@ def test_copy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     )
     artifacts.link(src, dst)
     assert dst.read_bytes() == src.read_bytes()
-    monkeypatch.setattr(artifacts.shutil, "copyfile", Mock())
+    monkeypatch.setattr(artifacts.shutil, "copyfileobj", Mock())
+    dst.unlink()
     src.write_bytes(b"new table")
     with pytest.raises(ValueError, match="verification"):
         artifacts.link(src, dst)

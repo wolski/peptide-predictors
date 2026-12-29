@@ -71,6 +71,33 @@ def complete_pairs(ions: pl.DataFrame) -> pl.DataFrame:
     )
 
 
+def paired_metadata(
+    dataset: Path, ions: pl.DataFrame, total: int, provenance: dict[str, Any]
+) -> pl.DataFrame:
+    """Join proteins after pair filtering and issue consecutive native IDs."""
+    if not ions.height:
+        msg = "no complete pairs after prediction filtering"
+        raise ValueError(msg)
+    ions = ions.join(
+        proteins(dataset).collect(),
+        on="form_id",
+        how="left",
+        validate="m:1",
+        maintain_order="left",
+    ).with_row_index("candidate_id")
+    if ions["Protein.Ids"].null_count():
+        msg = "missing protein origin"
+        raise ValueError(msg)
+    provenance.update(
+        targets=ions.height // 2,
+        decoys=ions.height // 2,
+        filtered_pairs=(total - ions.height) // 2,
+        precursors=ions.height,
+        fragments=ions["n_fragments"].sum(),
+    )
+    return ions
+
+
 class PairedWriter(ABC):
     """Native formats carry whole pairs. Never export an unmatched precursor."""
 
@@ -154,26 +181,7 @@ class PairedWriter(ABC):
         peaks = pl.scan_parquet(selected, glob=False)
         sizes = peaks.group_by("id").len(name="n_fragments").collect()
         ions = complete_pairs(projected.join(sizes, on="id", validate="1:1"))
-        if not ions.height:
-            msg = "no complete pairs after prediction filtering"
-            raise ValueError(msg)
-        ions = ions.join(
-            proteins(dataset).collect(),
-            on="form_id",
-            how="left",
-            validate="m:1",
-            maintain_order="left",
-        ).with_row_index("candidate_id")
-        if ions["Protein.Ids"].null_count():
-            msg = "missing protein origin"
-            raise ValueError(msg)
-        provenance.update(
-            targets=ions.height // 2,
-            decoys=ions.height // 2,
-            filtered_pairs=(projected.height - ions.height) // 2,
-            precursors=ions.height,
-            fragments=ions["n_fragments"].sum(),
-        )
+        ions = paired_metadata(dataset, ions, projected.height, provenance)
         target.mkdir()
         self.export(dataset, ions, peaks, target, provenance)
         provenance["export_seconds"] = perf_counter() - started

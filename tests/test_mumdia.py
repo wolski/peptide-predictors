@@ -210,7 +210,7 @@ def test_partial_write_cleanup_and_retry(
 
     def fail(path: Path, *args: Any, **kwargs: Any) -> Any:
         writer = original(path, *args, **kwargs)
-        if path.parent.name.startswith("ranges-"):
+        if path.name == "selected.parquet":
             writer.write_table = Mock(side_effect=OSError("disk full"))
         return writer
 

@@ -32,8 +32,8 @@ Each line can be a separate scheduler job with the same read-only input. When yo
 | `rt` | `rt.parquet` | One `rt` per target `id`. Read the scale from `stage.json`. DeepLC accepts `--calibration`. |
 | `im` | `im.parquet` | One CCS in Å² and `predicted_im` in V·s/cm² per target `id`. Omit this job when IM is disabled in the configuration. |
 | `ms2` | `pairs.parquet` | Each row has its own `id`, a target `pair`, a role and the `spectrum_id` of its unique peptide and charge. Decoys inherit the target properties. |
-| Sampled MS2 | `block-*/fragments.parquet` and `ce-*/intensities.parquet` | The layout stores annotation and m/z once. Each worker writes an intensity per `(spectrum_id, fragment_id)`. The fragment index starts at zero for each spectrum. |
-| Native or fixed MS2, or `fit` | `predicted.parquet` | The reusable fragment schema calls the same local index `source_order`. Each peak carries four spline coefficients or a fixed intensity. |
+| Sampled MS2 | `block-*/fragments.parquet` and `ce-*/intensities.parquet` | The layout stores annotation and m/z once. Each worker writes a single Float32 column in layout order. Each row group matches one layout block. The footer binds it to the layout and records the block checksum. |
+| Native or fixed MS2, or `fit` | `spectra.parquet`, `fragments.parquet`, `annotations.parquet` and one signal file | Fragments are grouped by spectrum. The signal file holds four Float32 values in `coefficients.parquet` or one Float32 in `intensity.parquet`. |
 
 Each prediction directory has a versioned `stage.json` with checksums, selection identity and timing. The file appears last. Read the `*.progress.json` files for live counts. Keep the products immutable and copy whole directories when moving them. On the same filesystem, stages can share files through hard links.
 
@@ -45,9 +45,26 @@ peptide-predictors assemble --prepared prepared --rt rt --im im --ms2 fitted --o
 peptide-predictors export --lib library --format mumdia --nce 30 --out-lib mumdia30
 ```
 
-For Prosit, AlphaPeptDeep and UniSpec, each worker loads one model and processes successive batches at one energy. Four energies are the default. The [sampling grid](sampling.md) comes from the model or an explicit configuration. Fit verifies the layout, sample checksums, NCE and row identities before fitting complete spectra in grid order. With native Altimeter, MS²PIP or a fixed-energy configuration, skip `fit` and pass `--ms2 ms2` to assembly. Omit `--im` only for a configuration with IM disabled.
+For Prosit, AlphaPeptDeep and UniSpec, each worker loads one model and processes successive batches at one energy. Four energies are the default. The [sampling grid](sampling.md) comes from the model or an explicit configuration. Fit verifies the layout, sample checksums, NCE and row-group alignment before fitting complete spectra in grid order. With native Altimeter, MS²PIP or a fixed-energy configuration, skip `fit` and pass `--ms2 ms2` to assembly. Omit `--im` only for a configuration with IM disabled.
 
 Assembly verifies target identity, the property joins and fragment coverage. It publishes the library after validation. The two MuMDIA files are `mumdia30/lib_precursors.parquet` and `mumdia30/lib_fragments.parquet`. Other [exports](index.md) can read the same library.
+
+## Reuse a compact library
+
+Version 2 stores target identities and decoy memberships in `precursors.parquet`. The `pair` key points to the target's `id` in the RT and optional IM tables. Several engine memberships can point to the same `spectrum_id`. Each row of `spectra.parquet` records the original spectrum position, row group, zero-based offset within that group and fragment count. Apply the same slice to the layout and signal files. A label indexes the lossless annotation dictionary, and fragment position breaks ties.
+
+Prediction order and model batches stay fixed. Packing puts target groups in ascending target precursor m/z order once, using temporary partitions on the destination volume. For a fitted library the uncompressed partition payload is about 28 bytes per fragment plus index and Arrow overhead. Leave room for input, temporary files and output. The packer releases each partition as it goes.
+
+Assembly links the immutable MS2 files into the new directory, with a checksum-verified copy across filesystems. Check `ms2_storage` in the manifest. Removing the original workspace leaves the library usable. Treat linked files as immutable. Publish changes in a new directory.
+
+Existing version 1 libraries can still be exported. To convert one without the FASTA, model weights or a new fit, choose a fresh sibling directory.
+
+```sh
+peptide-predictors repack --lib legacy --out-lib compact
+peptide-predictors export --lib compact --format mumdia --nce 30 --out-lib mumdia30
+```
+
+`repacked_from` records the source manifest checksum. The stored energy range, precursor coverage and prepared engine memberships remain unchanged. Older unfinished checkpoints and stage directories require a fresh build with the new version. The standalone predictor interfaces are unchanged.
 
 ## Change one prediction
 

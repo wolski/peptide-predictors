@@ -19,8 +19,13 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 
+@pytest.mark.parametrize("damage", [True, False])
 def test_failed_rt(
-    synthetic: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, workers: list[int]
+    synthetic: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    workers: list[int],
+    damage: bool,
 ) -> None:
     out = tmp_path / "out"
     work = tmp_path / "out.work"
@@ -56,12 +61,14 @@ def test_failed_rt(
             ms2_model="prosit-2020-hcd",
             resume=True,
         )
-    merge = Mock(side_effect=AssertionError)
+    if damage:
+        (work / "coefficients.parquet").unlink()
+    merge = Mock(wraps=ce.merge)
     monkeypatch.setattr(ce, "merge", merge)
     build(resume=True)
     assert workers == list(range(4))
     assert json.loads((out / "manifest.json").read_text())["reused_ce_indices"] == workers
-    merge.assert_not_called()
+    assert merge.call_count == int(damage)
 
 
 def test_join(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

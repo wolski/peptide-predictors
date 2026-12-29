@@ -27,7 +27,7 @@ if TYPE_CHECKING:
     from .config import PredictionConfig
 
 
-VERSION = 3
+VERSION = 4
 
 
 def request(

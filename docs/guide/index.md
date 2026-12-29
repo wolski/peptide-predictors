@@ -133,7 +133,7 @@ Use `peptide-predictors library --fasta proteins.fasta --profile hye --format di
 
 Fresh FASTA builds use **7–30 residues, one missed cleavage, precursor charges 1–4 and precursor m/z 300–1,800**, inclusive. These defaults apply without a profile and with `--profile default` or `--profile mumdia`. The profile still determines enzyme and modifications. Without a profile, the digest uses trypsin and no automatic modifications. The frozen `hye` profile keeps zero missed cleavages and its original limits. Explicit flags override defaults. A prepared digest keeps its saved settings.
 
-The producer keeps ProForma ions and eligible protein origins. Each library records the model versions and hashes, settings, counts and RT scale. DeepLC is uncalibrated unless supplied with references. Precursor metadata stays in memory. Fragment selection streams complete spectrum groups. Paired writers use temporary disk space for ordering. Allow space for both targets and decoys, intermediate files and the final library.
+The producer keeps ProForma ions and eligible protein origins. Each library records the model versions and hashes, settings, counts and RT scale. DeepLC is uncalibrated unless supplied with references. Precursor metadata stays in memory. Fragment selection streams complete spectrum groups. Packing orders spectra once. Paired writers use temporary space for retained fragments. Allow space for both targets and decoys, intermediate files and the final library.
 
 
 ### Predict broadly and export a subset
@@ -179,7 +179,7 @@ peptide-predictors export --lib predictions --format pioneer --nce 30 --out-lib 
 
 Preparing Pioneer decoys requires [Julia and the pinned Pioneer project](#pioneer) at build time. Targets are always available to DIA-NN. A paired writer requires its own predicted decoys. Request each one at build time with `--prepare-for`. Choosing an engine at build time includes that engine automatically. For an engine build, the reusable directory is `<out-lib>.library`. If export fails after the reusable directory is published, retry with `export --lib` using that directory. A Parquet-only build uses exactly the directory named by `--out-lib`.
 
-The reusable format stores ProForma ions, target and decoy roles, pair IDs and shared spectrum IDs in `ions.parquet`. Protein and digestion mappings are in `proteins.parquet`, `origins.parquet` and `occurrences.parquet`. Each row of `fragments.parquet` holds a spectrum ID, source order, annotation, product m/z, ion information and four Float32 coefficients or one intensity. The shared knots live in the versioned `manifest.json` alongside file checksums, weight hashes, settings and exclusions. Only supported b/y candidates with intact, water-loss or ammonia-loss annotations enter the reusable library.
+The [compact version 2 layout](stages.md#reuse-a-compact-library) stores precursors, target properties and the fragment index separately. The index locates each spectrum in aligned Parquet row groups of Float64 masses, annotation codes and Float32 signals. Protein and digestion mappings stay in `proteins.parquet`, `origins.parquet` and `occurrences.parquet`. The shared knots, checksums, weight hashes, settings and exclusions live in `manifest.json`. Only supported b/y candidates with intact, water-loss or ammonia-loss annotations enter the reusable library.
 
 `export` reads the directory without FASTA or model weights. It verifies the files, evaluates the selected energy and reapplies fragment limits, ranking and base-peak normalization. Override `--min-fr-mz`, `--max-fr-mz`, `--top-n`, `--min-fragments` or `--min-relative-intensity` without new predictions. Use a destination outside the source directory.
 
@@ -217,7 +217,7 @@ Supply `paired/lib_precursors.parquet` and `paired/lib_fragments.parquet` togeth
 
 The MuMDIA writer uses C-terminal-preserving reversal with deterministic shuffle retries. Both paired formats avoid I/L-equivalent collisions, move localized modifications with their residues and predict intact b/y spectra with the same model for both members. If a pair cannot be formed or one partner fails fragment selection, the writer drops the entire pair. See `manifest.json` for unpairable targets and filtered pairs. Charges and modification variants share a permutation per stripped sequence.
 
-MuMDIA export partitions selected fragments on the destination volume, sorts one range of candidate IDs at a time and combines distinct target counts across all ranges. Allow temporary disk space for the selected fragments and their compressed partitions. Temporary partitions are removed on success or a handled failure. The two output files keep their original schemas and order.
+When the compact spectrum order agrees with the projected target masses, MuMDIA export writes one temporary Parquet stream of retained fragments. During that pass it counts distinct targets in each bin. The second pass adds global cardinality and renders native columns without recomputing intensities. Check for `"fragment_writer": "ordered"` in the export manifest. Version 1, direct fast builds and a different projected order use the bounded range sorter. Both paths preserve the two native schemas and candidate order.
 
 ### Pioneer
 

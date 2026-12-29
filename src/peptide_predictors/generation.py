@@ -21,6 +21,7 @@ from . import (  # pyright: ignore[reportPrivateUsage]
     artifacts,
     ce,
     checkpoint,
+    compact,
     core,
     prepared,
     properties,
@@ -233,17 +234,26 @@ def _fragments(
         )
     token = artifacts.key(hashes)
     prior = artifacts.verified(root, "predicted", token)
+    if prior and any(
+        not (root / name).is_file() or checksum(root / name) != digest
+        for name, digest in prior["files"].items()
+    ):
+        prior = None
     if prior:
         meta["timings"].update(prior["timings"])
         meta["excluded"] = prior["excluded"]
         meta.pop("ce_blocks", None)
         return
     source.batches = ce.merge(root, meta) if meta["ce_threads"] else _single(pool, unique, model)
+    if not defer_fit and meta["settings"]["library"]["fast"]:
+        source.write_fragments(root / "predicted.parquet")
+        return
     save_fragments(source, root)
     artifacts.complete(
         root,
         "predicted",
         token,
+        files={name: checksum(root / name) for name in compact.files(meta)},
         excluded=meta["excluded"],
         timings={
             k: v
@@ -255,9 +265,12 @@ def _fragments(
 
 def save_fragments(source: Spectra, root: Path) -> None:
     """Check identities, coverage and values before publishing a fragment table."""
-    tmp = root / "predicted.partial"
-    source.write_fragments(tmp)
-    tmp.replace(root / "predicted.parquet")
+    from tempfile import TemporaryDirectory
+
+    with TemporaryDirectory(dir=root) as tmp:
+        compact.pack(Path(tmp), source.ions, source.checked(), source.meta)
+        for name in compact.files(source.meta):
+            (Path(tmp) / name).replace(root / name)
 
 
 def _execute(

@@ -69,7 +69,7 @@ def test_prediction_and_export_limits(
     capsys.readouterr()
     synthetic.unlink()
     hashes = {p: checksum(p) for p in parent.iterdir()}
-    targets = pl.read_parquet(parent / "ions.parquet").filter(pl.col("role") == "target")
+    targets = pl.read_parquet(parent / "precursors.parquet").filter(pl.col("role") == "target")
     assert set(targets["charge"]) == {1, 2, 3, 4, 5}
     narrow = tmp_path / "narrow"
     args = ["export", "--lib", str(parent), "--format", "mumdia", "--out-lib", str(narrow)]

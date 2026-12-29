@@ -21,10 +21,16 @@ from .core import check_nce
 from .diann import Diann
 from .energy import fitter
 from .generation import generate
-from .mumdia import MuMDIA
+from .mumdia import MuMDIA, ordered
 from .paired import PAIR_SIZE
 from .pioneer import Pioneer
-from .spectral import Spectra, _scan, checksum, publish  # pyright: ignore[reportPrivateUsage]
+from .spectral import (  # pyright: ignore[reportPrivateUsage]
+    VERSION,
+    Spectra,
+    _scan,  # pyright: ignore[reportPrivateUsage]
+    checksum,
+    publish,
+)
 
 
 @dataclass(frozen=True)
@@ -216,6 +222,23 @@ def _resolve(  # noqa: PLR0913, PLR0917 - keep existing CLI or adapter parameter
     return PredictionConfig.model_validate(cfg.model_dump())
 
 
+def _validate_rows(rows: pl.DataFrame, cfg: PredictionConfig) -> None:
+    if rows.is_empty():
+        msg = "no complete precursor groups for export"
+        raise ValueError(msg)
+    if rows["id"].n_unique() != len(rows) or any(rows.null_count().row(0)):
+        msg = "empty values or duplicate precursor IDs"
+        raise ValueError(msg)
+    if not rows["rt"].is_finite().all():
+        msg = "invalid retention times"
+        raise ValueError(msg)
+    if cfg.predictors.im and any(
+        not rows[key].is_finite().all() or (rows[key] <= 0).any() for key in ("ccs", "predicted_im")
+    ):
+        msg = "invalid mobility"
+        raise ValueError(msg)
+
+
 def _write_engine(
     source: Spectra,
     engine: Engine,
@@ -237,20 +260,7 @@ def _write_engine(
         rows, selection = export_selection.select(rows, cfg, meta["digest"]["request"], limits)
     if engine != "diann":
         rows = rows.filter(pl.len().over("pair") == PAIR_SIZE)
-    if rows.is_empty():
-        msg = "no complete precursor groups for export"
-        raise ValueError(msg)
-    if rows["id"].n_unique() != len(rows) or any(rows.null_count().row(0)):
-        msg = "empty values or duplicate precursor IDs"
-        raise ValueError(msg)
-    if not rows["rt"].is_finite().all():
-        msg = "invalid retention times"
-        raise ValueError(msg)
-    if cfg.predictors.im and any(
-        not rows[key].is_finite().all() or (rows[key] <= 0).any() for key in ("ccs", "predicted_im")
-    ):
-        msg = "invalid mobility"
-        raise ValueError(msg)
+    _validate_rows(rows, cfg)
     request = stage / "selected-ions.parquet"
     rows.with_columns((pl.col("role") != "target").alias("decoy")).write_parquet(request)
     selected = selection["selected_targets"] if selection else meta["targets"]
@@ -281,10 +291,33 @@ def _write_engine(
     peaks = source.selected(projected, cfg.fragments, nce, area=area)
     pending = stage / "output"
     start = perf_counter()
-    writer.write(source.dataset, projected, peaks, pending, detail)
+    use_ordered = (engine, source.meta.get("library_version")) == ("mumdia", VERSION)
+    if not (use_ordered and ordered(source, projected, cfg.fragments, nce, pending, detail)):
+        writer.write(source.dataset, projected, peaks, pending, detail)
     detail.setdefault("export_seconds", perf_counter() - start)
     publish(pending, dest)
     return detail
+
+
+def repack(*, lib: Path, out_lib: Path) -> None:
+    """Convert a saved version 1 library offline, preserving all predictions."""
+    _available(out_lib)
+    if out_lib.resolve().is_relative_to(lib.resolve()):
+        msg = "repack outside the read-only source library"
+        raise ValueError(msg)
+    source = Spectra.read(lib)
+    if source.meta["library_version"] != 1:
+        msg = "expected a version 1 library"
+        raise ValueError(msg)
+    source.batches = _scan(lib / "fragments.parquet", packing=True)
+    source.meta["repacked_from"] = checksum(lib / "manifest.json")
+    out_lib.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=out_lib.parent) as tmp:
+        pending = Path(tmp) / "library"
+        source.save(pending)
+        Spectra.read(pending)
+        publish(pending, out_lib)
+    print(json.dumps(source.meta))
 
 
 def export(  # noqa: PLR0913 - keep existing CLI or adapter parameters
@@ -433,7 +466,7 @@ def _build(  # noqa: PLR0913, PLR0917
             return source
         progress = artifacts.Progress(root, "publication", 1, 1)
         progress.report(0)
-        source.save(stage / "library", fragments)
+        source.save(stage / "library", root)
         Spectra.read(stage / "library")
         publish(stage / "library", stored)
         progress.report(1, "complete")

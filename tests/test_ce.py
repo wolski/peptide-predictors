@@ -124,6 +124,10 @@ def test_merge(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, workers: list[in
         with pytest.raises(ValueError, match="block limit"):
             list(ce.merge(tmp_path, meta))
     f = tmp_path / "ce-00" / "intensities.parquet"
+    assert pq.read_schema(f).names == ["intensity"]
+    assert pq.read_schema(tmp_path / "block-000000/fragments.parquet").names == ["annotation", "mz"]
+    with pytest.raises(ValueError, match="identities"):
+        ce._read_sample(pq.ParquetFile(f), 0, pq.read_table(f).slice(0, 8), 20, {})
     wrong = pq.read_table(f).slice(0, 4)
     pq.write_table(wrong, f, row_group_size=2)
     with pytest.raises(ValueError, match="identities"):

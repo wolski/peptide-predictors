@@ -42,10 +42,32 @@ def test_native(
     with pytest.raises(ValueError, match="damaged"):
         stages.fit(ms2=ms, out=lib)
     stages.assemble(prepared=src, rt=rt, im=im, ms2=ms, out_lib=lib)
+    for file in (
+        "coefficients.parquet",
+        "spectra.parquet",
+        "fragments.parquet",
+        "annotations.parquet",
+    ):
+        assert (ms / file).samefile(lib / file)
     for path in ref.glob("*.parquet"):
         assert_frame_equal(
             pl.read_parquet(path), pl.read_parquet(lib / path.name), check_exact=True
         )
+    with monkeypatch.context() as patch:
+        original = stages._read
+
+        def corrupt(folder: Path, task: str, selection: str | None = None) -> dict[str, object]:
+            record = original(folder, task, selection)
+            if task == "fragments":
+                (folder / "spectra.parquet").unlink()
+                pl.DataFrame({"spectrum_id": [-1]}).write_parquet(folder / "spectra.parquet")
+            return record
+
+        patch.setattr(stages, "_read", corrupt)
+        with pytest.raises(ValueError, match="incomplete spectrum index"):
+            stages.assemble(prepared=src, rt=rt, im=im, ms2=ms, out_lib=tmp_path / "bad_index")
+    (ms / "spectra.parquet").unlink()
+    (ms / "spectra.parquet").hardlink_to(lib / "spectra.parquet")
     (rt / "rt.parquet").write_bytes(b"broken")
     with pytest.raises(ValueError, match="checksum"):
         stages.assemble(prepared=src, rt=rt, im=im, ms2=ms, out_lib=tmp_path / "failed")
@@ -131,7 +153,7 @@ def test_explicit_grid(tmp_path: Path, dataset: Path, workers: list[int]) -> Non
     assert sorted(workers) == list(range(8))
     stages.fit(ms2=ms, out=fit)
     stages.assemble(prepared=src, rt=rt, ms2=fit, out_lib=lib)
-    assert "predicted_im" not in pl.read_parquet(lib / "ions.parquet")
+    assert "predicted_im" not in pl.read_parquet(lib / "precursors.parquet")
 
 
 def test_fixed(tmp_path: Path, dataset: Path) -> None:
@@ -143,7 +165,7 @@ def test_fixed(tmp_path: Path, dataset: Path) -> None:
     cli.rt(src, rt, prepared=True)
     cli.im(src, im, prepared=True)
     stages.assemble(prepared=src, rt=rt, im=im, ms2=raw, out_lib=lib)
-    assert "intensity" in pl.read_parquet(lib / "fragments.parquet")
+    assert "intensity" in pl.read_parquet(lib / "intensity.parquet")
 
 
 def test_ms2_defaults(tmp_path: Path, dataset: Path) -> None:

@@ -12,7 +12,7 @@ import pyarrow.parquet as pq
 from .library_fields import proteins
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
+    from collections.abc import Iterable, Iterator
     from pathlib import Path
 
     from .config import PredictionConfig
@@ -98,6 +98,48 @@ def _rows(peaks: pl.DataFrame, ions: pl.DataFrame) -> pl.DataFrame:
     )
 
 
+def _original_order(
+    dataset: Path, batches: Iterable[pl.DataFrame], path: Path
+) -> Iterator[pl.DataFrame]:
+    """Restore the target order of a repacked library after ranking whole spectra."""
+    from contextlib import ExitStack
+
+    with ExitStack() as stack:
+        writer = None
+        for peaks in batches:
+            grouped = (
+                peaks.select(
+                    "spectrum_id",
+                    "id",
+                    "Product.Mz",
+                    "Relative.Intensity",
+                    "Fragment.Type",
+                    "Fragment.Charge",
+                    "Fragment.Series.Number",
+                    "Fragment.Loss.Type",
+                )
+                .group_by("spectrum_id", maintain_order=True)
+                .agg(pl.struct(pl.exclude("spectrum_id")).alias("fragments"))
+                .to_arrow()
+            )
+            if writer is None:
+                writer = stack.enter_context(
+                    pq.ParquetWriter(path, grouped.schema, compression="zstd")
+                )
+            writer.write_table(grouped)
+    if writer is not None:
+        index = pl.scan_parquet(dataset / "spectra.parquet", glob=False).select(
+            "spectrum_id", "original"
+        )
+        groups = pl.scan_parquet(path, glob=False).join(index, on="spectrum_id").sort("original")
+        for frame in groups.collect_batches(chunk_size=8192, engine="streaming"):
+            yield (
+                frame.select("fragments")
+                .explode("fragments", empty_as_null=False)
+                .unnest("fragments")
+            )
+
+
 def write_library(
     dataset: Path,
     projected: pl.DataFrame,
@@ -107,6 +149,8 @@ def write_library(
 ) -> None:
     """Feed both live and saved batches to the same target-only writer."""
     ions = _ions(dataset, projected)
+    if "repacked_from" in provenance:
+        batches = _original_order(dataset, batches, target.parent / "diann-selected.parquet")
     schema = pa.schema(_COLUMNS)
     rows = count = 0
     with pq.ParquetWriter(target, schema, compression="zstd", store_schema=False) as writer:

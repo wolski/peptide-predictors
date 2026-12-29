@@ -13,6 +13,7 @@ import numpy as np
 import polars as pl
 import pyarrow.parquet as pq
 
+from . import compact
 from .energy import NATIVE_KNOTS
 from .torch_models import cubic_basis
 
@@ -24,7 +25,7 @@ if TYPE_CHECKING:
 
     from .config import Fragments
 
-VERSION = 1
+VERSION = 2
 ORIGINS = ("origins.parquet", "occurrences.parquet", "proteins.parquet")
 FILES = (*ORIGINS, "ions.parquet", "fragments.parquet")
 LABEL = r"^([by])([1-9][0-9]*)(?:[-](H2O|NH3))?(?:[+^]([1-9][0-9]*))?$"
@@ -133,15 +134,33 @@ class Curve:
         return frame.with_columns(self.value.alias("intensity"), self.score.alias("score"))
 
 
-def select(frame: pl.DataFrame, f: Fragments) -> pl.DataFrame:
-    """Rank within complete precursors, preserving source order on ties."""
-    keep = pl.col("mz").is_between(f.min_mz or 0, f.max_mz or float("inf"))
+def ion_mask(f: Fragments) -> pl.Expr:
+    """Apply ion type, loss and charge limits once per distinct annotation."""
+    keep = pl.lit(True)
     if f.charges:
         keep &= pl.col("fragment_charge").is_in(f.charges)
     if f.ion_types:
         keep &= pl.col("series").is_in(f.ion_types)
     if f.neutral_losses is not None:
         keep &= pl.col("loss").is_in(["noloss", *f.neutral_losses])
+    return keep
+
+
+def select(frame: pl.DataFrame, f: Fragments) -> pl.DataFrame:
+    """Rank within complete precursors, preserving source order on ties."""
+    return rank(frame.filter(ion_mask(f)), f).rename(
+        {
+            "series": "Fragment.Type",
+            "ordinal": "Fragment.Series.Number",
+            "loss": "Fragment.Loss.Type",
+            "fragment_charge": "Fragment.Charge",
+        }
+    )
+
+
+def rank(frame: pl.DataFrame, f: Fragments) -> pl.DataFrame:
+    """Apply mass, score, count and normalization rules to eligible ions."""
+    keep = pl.col("mz").is_between(f.min_mz or 0, f.max_mz or float("inf"))
     ranked = (
         frame.filter(keep, pl.col("score") > 0)
         .filter(
@@ -161,21 +180,22 @@ def select(frame: pl.DataFrame, f: Fragments) -> pl.DataFrame:
         .otherwise(0.0)
         .cast(pl.Float32)
         .alias("Relative.Intensity")
-    ).rename(
-        {
-            "mz": "Product.Mz",
-            "series": "Fragment.Type",
-            "ordinal": "Fragment.Series.Number",
-            "loss": "Fragment.Loss.Type",
-            "fragment_charge": "Fragment.Charge",
-        }
-    )
+    ).rename({"mz": "Product.Mz"})
 
 
-def _scan(path: Path) -> Iterator[pl.DataFrame]:
+def _scan(path: Path, *, packing: bool = False) -> Iterator[pl.DataFrame]:
     """Coalesce a group split at a scan boundary before filtering and ranking."""
     tail = None
-    for chunk in pl.scan_parquet(path, glob=False).collect_batches(chunk_size=131072):
+    scan = pl.scan_parquet(path, glob=False)
+    if packing:
+        scan = scan.select(
+            "spectrum_id",
+            "source_order",
+            "mz",
+            "annotation",
+            pl.selectors.by_name("coefficients", "intensity", require_all=False),
+        )
+    for chunk in scan.collect_batches(chunk_size=524288 if packing else 131072):
         batch = chunk
         if tail is not None:
             batch = pl.concat([tail, batch])
@@ -186,6 +206,25 @@ def _scan(path: Path) -> Iterator[pl.DataFrame]:
             yield rest
     if tail is not None:
         yield tail
+
+
+def _files(meta: dict[str, Any]) -> tuple[str, ...]:
+    if meta["library_version"] == 1:
+        return FILES
+    mobility = ("im.parquet",) if meta["settings"]["predictors"].get("im") else ()
+    return (*ORIGINS, "precursors.parquet", "rt.parquet", *mobility, *compact.files(meta))
+
+
+def _ions(root: Path, meta: dict[str, Any]) -> pl.DataFrame:
+    from . import properties
+
+    old = meta["library_version"] == 1
+    ions = pl.read_parquet(root / ("ions.parquet" if old else "precursors.parquet"), glob=False)
+    if not old:
+        for task in properties.COLUMNS:
+            if f"{task}.parquet" in meta["files"]:
+                ions = properties.join(ions, root / f"{task}.parquet", task, meta["targets"])
+    return ions
 
 
 @dataclass
@@ -242,25 +281,35 @@ class Spectra:
         return count
 
     def save(self, root: Path, fragments: Path | None = None) -> None:
-        """Finish the ion table and publish verified fragments without refitting."""
-        from .artifacts import link
+        """Publish portable immutable MS2 files and one property row per target."""
+        from . import artifacts, properties
 
         root.mkdir()
-        for name in ORIGINS:
-            link(self.dataset / name, root / name)
-        self.ions.write_parquet(root / "ions.parquet")
-        output = root / "fragments.parquet"
         if fragments is None:
-            count = self.write_fragments(output)
+            count = compact.pack(root, self.ions, self.checked(), self.meta)
         else:
-            link(fragments, output)
-            count = pq.ParquetFile(output).metadata.num_rows
+            self.meta["ms2_storage"] = {
+                name: artifacts.link(fragments / name, root / name)
+                for name in compact.files(self.meta)
+            }
+            count = pq.ParquetFile(root / "fragments.parquet").metadata.num_rows
+        for name in ORIGINS:
+            artifacts.link(self.dataset / name, root / name)
+        targets = self.ions.filter(pl.col("role") == "target")
+        columns: list[str] = []
+        for task, fields in properties.COLUMNS.items():
+            if fields[0] in self.ions:
+                targets.select(pl.col("pair").alias("id"), *fields).write_parquet(
+                    root / f"{task}.parquet"
+                )
+                columns.extend(fields)
+        self.ions.drop(columns).write_parquet(root / "precursors.parquet")
+        self.meta["library_version"] = VERSION
         self.meta.update(
             format="parquet",
-            library_version=VERSION,
             precursors=len(self.ions),
             fragments=count,
-            files={key: checksum(root / key) for key in FILES},
+            files={key: checksum(root / key) for key in _files(self.meta)},
         )
         (root / "manifest.json").write_text(json.dumps(self.meta, indent=2, allow_nan=False) + "\n")
 
@@ -270,14 +319,14 @@ class Spectra:
         meta: dict[str, Any] | None = json.loads((root / "manifest.json").read_text())
         if (
             not isinstance(meta, dict)
-            or meta.get("library_version") != VERSION
+            or meta.get("library_version") not in (1, VERSION)
             or meta.get("format") != "parquet"
             or not isinstance(meta.get("files"), dict)
-            or set(meta["files"]) != set(FILES)
+            or set(meta["files"]) != set(_files(meta))
         ):
             msg = "unsupported or incomplete spectral library manifest"
             raise ValueError(msg)
-        for key in FILES:
+        for key in _files(meta):
             if checksum(root / key) != meta["files"][key]:
                 msg = f"library checksum mismatch: {key}"
                 raise ValueError(msg)
@@ -303,7 +352,8 @@ class Spectra:
         elif energy["grid"] != settings["grid"]:
             msg = "inconsistent collision energy grid"
             raise ValueError(msg)
-        ions = pl.read_parquet(root / "ions.parquet", glob=False)
+        old = meta["library_version"] == 1
+        ions = _ions(root, meta)
         path = root / "fragments.parquet"
         if (
             len(ions) != meta["precursors"]
@@ -312,7 +362,7 @@ class Spectra:
         ):
             msg = "invalid library row counts or precursor IDs"
             raise ValueError(msg)
-        return cls(root, ions, _scan(path), meta)
+        return cls(root, ions, _scan(path) if old else compact.scan(root, meta), meta)
 
     def selected(
         self, ions: pl.DataFrame, f: Fragments, nce: float, *, area: bool = False

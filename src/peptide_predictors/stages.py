@@ -14,17 +14,17 @@ from typing import TYPE_CHECKING, Any
 
 import polars as pl
 
-from . import artifacts, ce, checkpoint, generation, properties
+from . import artifacts, ce, checkpoint, compact, generation, properties
 from . import prepared as inputs
 from .config import PredictionConfig, capabilities, load_config
 from .library import Engine, _available, _resolve, _set_energy
 from .registry import MODELS
-from .spectral import ORIGINS, Spectra, _scan, checksum, publish
+from .spectral import ORIGINS, Spectra, checksum, publish
 
 if TYPE_CHECKING:
     from collections.abc import Generator
 
-VERSION = 1
+VERSION = 2
 Record = dict[str, Any]
 
 
@@ -244,7 +244,11 @@ def ms2(  # noqa: PLR0913 - shared prepared CLI arguments
         pool = checkpoint.Workers(out, meta, {"ms2": path})
         with pool.running():
             generation._execute(pool, source, cfg, targets, adapter, staged=True)
-        names = ["pairs.parquet", "manifest.json", "layout.json" if fitted else "predicted.parquet"]
+        names = [
+            "pairs.parquet",
+            "manifest.json",
+            *(("layout.json",) if fitted else compact.files(meta)),
+        ]
         result.update(
             selection=record["selection"],
             files={k: checksum(out / k) for k in names},
@@ -302,7 +306,7 @@ def fit(*, ms2: Path, out: Path, sample: list[Path] | None = None) -> None:
             meta=meta,
             samples=streams,
             ms2_progress=raw["progress"],
-            files={k: checksum(out / k) for k in ("pairs.parquet", "predicted.parquet")},
+            files={k: checksum(out / k) for k in ("pairs.parquet", *compact.files(meta))},
         )
 
 
@@ -358,17 +362,20 @@ def assemble(*, prepared: Path, rt: Path, ms2: Path, out_lib: Path, im: Path | N
     if im:
         ions = _attach(ions, "im", im, selection, meta)
     PredictionConfig.model_validate(meta["settings"])
-    fragments = ms2 / "predicted.parquet"
-    data = Spectra(prepared, ions, _scan(fragments), meta)
+    data = Spectra(prepared, ions, (), meta)
     out_lib.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=out_lib.parent) as tmp:
         root = Path(tmp)
         progress = artifacts.Progress(root, "assembly", 1, len(ions))
-        for _ in data.checked():
-            pass
+        ids = pl.read_parquet(ms2 / "spectra.parquet", columns=["spectrum_id"], glob=False)[
+            "spectrum_id"
+        ]
+        if not ids.sort().equals(ions["spectrum_id"].unique().sort()):
+            msg = "incomplete spectrum index"
+            raise ValueError(msg)
         progress.report(len(ions), "complete")
         meta["progress"]["assembly"] = json.loads((root / "assembly.progress.json").read_text())
-        data.save(root / "library", fragments)
+        data.save(root / "library", ms2)
         Spectra.read(root / "library")
         publish(root / "library", out_lib)
     print(json.dumps(meta))

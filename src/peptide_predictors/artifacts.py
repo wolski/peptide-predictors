@@ -31,21 +31,23 @@ def key(data: Any) -> str:
     return hashlib.sha256(json.dumps(data, sort_keys=True, allow_nan=False).encode()).hexdigest()
 
 
-def link(source: Path, dest: Path) -> None:
+def link(source: Path, dest: Path) -> str:
     """Copy when a read-only bind mount prevents linking across devices."""
     if source.stat().st_dev == dest.parent.stat().st_dev and not source.is_symlink():
         try:
             os.link(source, dest)
-            return
+            return "link"
         except OSError as exc:
             import errno
 
-            if exc.errno != errno.EXDEV:
+            if exc.errno not in (errno.EXDEV, errno.EOPNOTSUPP, errno.EMLINK):
                 raise
-    shutil.copyfile(source, dest)
+    with source.open("rb") as reader, dest.open("xb") as writer:
+        shutil.copyfileobj(reader, writer)
     if checksum(source) != checksum(dest):
         msg = f"copy failed verification: {source}"
         raise ValueError(msg)
+    return "copy"
 
 
 @contextmanager
@@ -57,11 +59,15 @@ def locked(directory: Path) -> Generator[None]:
         yield
 
 
+def _product(folder: Path, name: str) -> Path:
+    return folder / ("spectra.parquet" if name == "predicted" else f"{name}.parquet")
+
+
 def complete(folder: Path, name: str, identity: str, **meta: Any) -> None:
     """Commit a single table and its identity together."""
     write(
         folder / f"{name}.json",
-        {"key": identity, "sha256": checksum(folder / f"{name}.parquet"), **meta},
+        {"key": identity, "sha256": checksum(_product(folder, name)), **meta},
     )
 
 
@@ -69,7 +75,7 @@ def verified(folder: Path, name: str, identity: str) -> dict[str, Any] | None:
     """Treat partial or damaged cached outputs as missing."""
     try:
         item = json.loads((folder / f"{name}.json").read_text())
-        if item["key"] == identity and checksum(folder / f"{name}.parquet") == item["sha256"]:
+        if item["key"] == identity and checksum(_product(folder, name)) == item["sha256"]:
             return item
     except (FileNotFoundError, ValueError, KeyError, TypeError):
         return None

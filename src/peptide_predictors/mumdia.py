@@ -1,17 +1,29 @@
 """Write native MuMDIA precursor and fragment Parquet tables."""
 
-from collections.abc import Iterator
+from __future__ import annotations
+
+import json
 from contextlib import ExitStack
 from itertools import chain
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Any, cast
+from time import perf_counter
+from typing import TYPE_CHECKING, Any, cast
 
+import numpy as np
 import polars as pl
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from .paired import PairedWriter
+from . import compact
+from .paired import PAIR_SIZE, PairedWriter, complete_pairs, paired_metadata
+from .spectral import Curve, Scalar, ion_mask, rank
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
+
+    from .config import Fragments
+    from .spectral import Spectra
 
 
 def _orders(sequence: str) -> Iterator[list[int]]:
@@ -177,6 +189,10 @@ def _render(peaks: pl.DataFrame, counts: pl.DataFrame) -> pl.DataFrame:
         .join(counts, on="bin", how="left", maintain_order="left", validate="m:1")
         .with_columns(pl.col("cardinality").fill_null(0))
     )
+    return _columns(peaks)
+
+
+def _columns(peaks: pl.DataFrame) -> pl.DataFrame:
     charge = pl.col("Fragment.Charge")
     return peaks.select(
         "candidate_id",
@@ -259,6 +275,163 @@ def _precursors(ions: pl.DataFrame) -> pl.DataFrame:
         pl.col("Protein.Names").alias("protein_names"),
         pl.col("Genes").alias("genes"),
     )
+
+
+def _ranked(
+    source: Spectra, mapping: pl.Series, labels: pl.DataFrame, settings: Fragments, nce: float
+) -> Iterator[pl.DataFrame]:
+    energy = source.meta["collision_energy"]
+    evaluator = (Scalar if energy["kind"] == "fixed" else Curve)(energy, nce, False)
+    allowed = labels.select(ion_mask(settings).alias("keep"))["keep"]
+    start = 0
+    for index, peaks in compact.blocks(source.dataset, source.meta):
+        positions = mapping.slice(start, len(index))
+        start += len(index)
+        if positions.null_count() == len(index):
+            continue
+        counts = index["count"].to_numpy()
+        ids = np.repeat(positions.fill_null(2**32 - 1).to_numpy(), counts)
+        order = np.arange(len(peaks), dtype=np.int32) - np.repeat(
+            index["offset"].to_numpy(), counts
+        )
+        eligible = peaks.with_columns(
+            pl.Series("id", ids), pl.Series("source_order", order)
+        ).filter(pl.col("id") != 2**32 - 1, allowed.gather(peaks["label"]))
+        values = evaluator.evaluate(eligible).select(
+            "id", "source_order", "score", "intensity", "mz", "label"
+        )
+        retained = rank(values, settings)
+        if len(retained):
+            yield retained.select("id", "Product.Mz", "Relative.Intensity", "label")
+
+
+def _complete(batches: Iterator[pl.DataFrame]) -> Iterator[tuple[pl.DataFrame, pl.DataFrame]]:
+    """Carry just the last target across a block boundary until its partner arrives."""
+    tail = None
+    offset = 0
+    seen = False
+    for batch in batches:
+        frame = batch
+        seen = True
+        if tail is not None:
+            frame = pl.concat([tail, frame])
+            tail = None
+        last = frame["id"][-1]
+        if last % 2 == 0:
+            tail = frame.filter(pl.col("id") == last)
+            frame = frame.slice(0, len(frame) - len(tail))
+        runs = frame["id"].rle().struct.unnest().rename({"len": "n_fragments", "value": "position"})
+        keep = runs.select(
+            (pl.len().over(pl.col("position") // PAIR_SIZE) == PAIR_SIZE).alias("ok")
+        )["ok"]
+        sizes = runs.filter(keep)
+        if len(sizes):
+            peaks = frame.filter(np.repeat(keep.to_numpy(), runs["n_fragments"].to_numpy()))
+            ids = np.repeat(
+                np.arange(offset, offset + len(sizes), dtype=np.uint32),
+                sizes["n_fragments"].to_numpy(),
+            )
+            offset += len(sizes)
+            yield sizes, peaks.drop("id").with_columns(pl.Series("candidate_id", ids))
+    if not seen:
+        msg = "no fragments after filtering"
+        raise ValueError(msg)
+
+
+def _spool(batches: Iterator[pl.DataFrame], path: Path) -> tuple[pl.DataFrame, pl.Series]:
+    """Count distinct targets in each native bin as the selected stream is written."""
+    counts = np.zeros(1_000_000, dtype=np.int32)
+    parts: list[pl.DataFrame] = []
+    with ExitStack() as stack:
+        writer = None
+        for sizes, peaks in _complete(batches):
+            parts.append(sizes)
+            unique = (
+                peaks.filter(pl.col("candidate_id") % 2 == 0)
+                .select("candidate_id", _bin())
+                .unique()
+            )
+            np.add.at(counts, unique["bin"].to_numpy(), 1)
+            table = peaks.to_arrow()
+            if writer is None:
+                writer = stack.enter_context(
+                    pq.ParquetWriter(
+                        path,
+                        table.schema,
+                        compression="zstd",
+                        use_dictionary=["label", "candidate_id"],
+                    )
+                )
+            writer.write_table(table)
+    if not parts:
+        msg = "no complete pairs after prediction filtering"
+        raise ValueError(msg)
+    return pl.concat(parts), pl.Series("cardinality", counts)
+
+
+def _stream(
+    path: Path, labels: pl.DataFrame, counts: pl.Series, lengths: pl.Series
+) -> Iterator[pl.DataFrame]:
+    fields = labels.select(
+        pl.col("series").alias("Fragment.Type"),
+        pl.col("ordinal").alias("Fragment.Series.Number"),
+        pl.col("fragment_charge").alias("Fragment.Charge"),
+    )
+    for frame in pl.scan_parquet(path, glob=False).collect_batches(chunk_size=_OUTPUT_ROWS):
+        ions = fields[frame["label"]]
+        if (ions["Fragment.Series.Number"] >= lengths.gather(frame["candidate_id"])).any():
+            msg = "fragment ordinal outside peptide"
+            raise ValueError(msg)
+        bins = frame.select(_bin())["bin"]
+        yield _columns(frame.hstack(ions).with_columns(counts.gather(bins)))
+
+
+def ordered(
+    source: Spectra,
+    projected: pl.DataFrame,
+    settings: Fragments,
+    nce: float,
+    target: Path,
+    provenance: dict[str, Any],
+) -> bool:
+    """Use one sequential spool when the projected mass order matches the compact index."""
+    started = perf_counter()
+    pairs = complete_pairs(projected)
+    spectra = pl.read_parquet(
+        source.dataset / "spectra.parquet", columns=["spectrum_id"], glob=False
+    )
+    mapping = spectra.join(
+        pairs.select("spectrum_id").with_row_index("position"),
+        on="spectrum_id",
+        how="left",
+        validate="1:1",
+        maintain_order="left",
+    )["position"]
+    if len(mapping) - mapping.null_count() != len(pairs):
+        msg = "incomplete spectrum index"
+        raise ValueError(msg)
+    if not mapping.drop_nulls().is_sorted():
+        return False
+    labels = compact.label_table(source.dataset)
+    path = target.parent / "selected.parquet"
+    sizes, counts = _spool(_ranked(source, mapping, labels, settings, nce), path)
+    selected = pairs[sizes["position"]].with_columns(sizes["n_fragments"])
+    del pairs, spectra, mapping, sizes
+    ions = paired_metadata(source.dataset, selected, len(projected), provenance)
+    del selected
+    lengths = _keys(ions)["length"]
+    target.mkdir()
+    _write(
+        _precursors(ions).iter_slices(_OUTPUT_ROWS),
+        target / "lib_precursors.parquet",
+        nullable=True,
+    )
+    _write(_stream(path, labels, counts, lengths), target / "lib_fragments.parquet", nullable=False)
+    provenance["pairing"] = "reverse keeping C terminus, I/L collision checks, shared RT and IM"
+    provenance["export_seconds"] = perf_counter() - started
+    provenance["fragment_writer"] = "ordered"
+    (target / "manifest.json").write_text(json.dumps(provenance, indent=2) + "\n")
+    return True
 
 
 class MuMDIA(PairedWriter):
