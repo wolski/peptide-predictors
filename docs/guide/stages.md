@@ -55,6 +55,8 @@ Version 2 stores target identities and decoy memberships in `precursors.parquet`
 
 Prediction order and model batches stay fixed. Packing puts target groups in ascending target precursor m/z order once, using temporary partitions on the destination volume. For a fitted library the uncompressed partition payload is about 28 bytes per fragment plus index and Arrow overhead. Leave room for input, temporary files and output. The packer releases each partition as it goes.
 
+MuMDIA can read the mass-ordered blocks sequentially. DIA-NN exports regroup the selected fragments by the original spectrum position so that the target order matches direct prediction. This applies to both newly saved and converted libraries.
+
 Assembly links the immutable MS2 files into the new directory, with a checksum-verified copy across filesystems. Check `ms2_storage` in the manifest. Removing the original workspace leaves the library usable. Treat linked files as immutable. Publish changes in a new directory.
 
 Existing version 1 libraries can still be exported. To convert one without the FASTA, model weights or a new fit, choose a fresh sibling directory.

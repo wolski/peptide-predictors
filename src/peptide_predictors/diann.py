@@ -98,10 +98,10 @@ def _rows(peaks: pl.DataFrame, ions: pl.DataFrame) -> pl.DataFrame:
     )
 
 
-def _original_order(
+def original_order(
     dataset: Path, batches: Iterable[pl.DataFrame], path: Path
 ) -> Iterator[pl.DataFrame]:
-    """Restore the target order of a repacked library after ranking whole spectra."""
+    """Restore prediction order after ranking whole spectra in a mass-ordered library."""
     from contextlib import ExitStack
 
     with ExitStack() as stack:
@@ -149,8 +149,6 @@ def write_library(
 ) -> None:
     """Feed both live and saved batches to the same target-only writer."""
     ions = _ions(dataset, projected)
-    if "repacked_from" in provenance:
-        batches = _original_order(dataset, batches, target.parent / "diann-selected.parquet")
     schema = pa.schema(_COLUMNS)
     rows = count = 0
     with pq.ParquetWriter(target, schema, compression="zstd", store_schema=False) as writer:

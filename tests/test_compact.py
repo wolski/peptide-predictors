@@ -136,15 +136,20 @@ def test_repack(tmp_path: Path, synthetic: Path, monkeypatch: pytest.MonkeyPatch
                 pl.read_parquet(tmp_path / f"new-{nce}" / name),
                 check_exact=True,
             )
-    for directory in [old, new]:
+    # Saving directly produces the same mass-ordered layout without a migration record.
+    fresh = tmp_path / "fresh"
+    Spectra.read(old).save(fresh)
+    assert "repacked_from" not in Spectra.read(fresh).meta
+    for directory in [old, new, fresh]:
         export(
             lib=directory, format="diann", out_lib=tmp_path / f"{directory.name}.parquet", nce=30
         )
-    assert_frame_equal(
-        pl.read_parquet(tmp_path / "old.parquet"),
-        pl.read_parquet(tmp_path / "new.parquet"),
-        check_exact=True,
-    )
+    for name in ["new.parquet", "fresh.parquet"]:
+        assert_frame_equal(
+            pl.read_parquet(tmp_path / "old.parquet"),
+            pl.read_parquet(tmp_path / name),
+            check_exact=True,
+        )
     with pytest.raises(ValueError, match="empty spectral"):
         export(lib=new, format="diann", out_lib=tmp_path / "empty.parquet", nce=30, min_fr_mz=1500)
     export(lib=new, format="mumdia", out_lib=tmp_path / "one-charge", max_pr_charge=2)

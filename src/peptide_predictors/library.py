@@ -18,7 +18,7 @@ from cyclopts import Parameter
 from . import allocation, artifacts, checkpoint, export_selection, prepared
 from .config import CollisionEnergy, PredictionConfig, capabilities, load_config, preset
 from .core import check_nce
-from .diann import Diann
+from .diann import Diann, original_order
 from .energy import fitter
 from .generation import generate
 from .mumdia import MuMDIA, ordered
@@ -291,7 +291,10 @@ def _write_engine(
     peaks = source.selected(projected, cfg.fragments, nce, area=area)
     pending = stage / "output"
     start = perf_counter()
-    use_ordered = (engine, source.meta.get("library_version")) == ("mumdia", VERSION)
+    compact = meta.get("library_version") == VERSION
+    if compact and engine == "diann":
+        peaks = original_order(source.dataset, peaks, stage / "diann-selected.parquet")
+    use_ordered = compact and engine == "mumdia"
     if not (use_ordered and ordered(source, projected, cfg.fragments, nce, pending, detail)):
         writer.write(source.dataset, projected, peaks, pending, detail)
     detail.setdefault("export_seconds", perf_counter() - start)
