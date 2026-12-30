@@ -35,10 +35,10 @@ class Prosit(TensorFlowCPU):
         check_charge(row["charge"], 6)
         check_nce(row["nce"])
 
-    def intensities(
-        self, infer: Callable[..., Any], peptides: list[Peptide], rows: list[dict[str, Any]]
-    ) -> NDArray[Any]:
-        """Predict normalized intensities in network column order."""
+    def features(
+        self, peptides: list[Peptide], rows: list[dict[str, Any]]
+    ) -> dict[str, NDArray[Any]]:
+        """Build the named tensors of the Prosit signature."""
         x = np.zeros((len(rows), 30), dtype=np.int32)
         for j, p in enumerate(peptides):
             x[j, : len(p.sequence)] = [
@@ -47,8 +47,17 @@ class Prosit(TensorFlowCPU):
             ]
         charge = np.eye(6, dtype=np.float32)[[r["charge"] - 1 for r in rows]]
         energy = np.array([[r["nce"]] for r in rows], dtype=np.float32) / 100
-        raw = infer(peptides_in=x, precursor_charge_in=charge, collision_energy_in=energy)
-        mask = masking.create_masking(charge, [len(p.sequence) for p in peptides])
+        return {"peptides_in": x, "precursor_charge_in": charge, "collision_energy_in": energy}
+
+    def intensities(
+        self, infer: Callable[..., Any], peptides: list[Peptide], rows: list[dict[str, Any]]
+    ) -> NDArray[Any]:
+        """Predict normalized intensities in network column order."""
+        features = self.features(peptides, rows)
+        raw = infer(**features)
+        mask = masking.create_masking(
+            features["precursor_charge_in"], [len(p.sequence) for p in peptides]
+        )
         if not np.isfinite(raw).all():
             msg = "non-finite Prosit intensity"
             raise ValueError(msg)
@@ -87,6 +96,18 @@ class PrositHCD(Prosit):
     """Evaluate the frozen HCD graph on CPU."""
 
     name = "prosit-2020-hcd"
+    output = "out/Reshape:0"
+    encoder_output = "encoder_att/Sum_1"
+
+    @staticmethod
+    def frozen(path: Path) -> tuple[Any, dict[str, str], str]:
+        """Return the graph with its input and output tensor names."""
+        import tensorflow as tf
+
+        graph = tf.compat.v1.GraphDef()
+        graph.ParseFromString(path.read_bytes())
+        names = ("peptides_in", "precursor_charge_in", "collision_energy_in")
+        return graph, {k: k + ":0" for k in names}, PrositHCD.output
 
     @staticmethod
     @contextmanager
@@ -104,7 +125,7 @@ class PrositHCD(Prosit):
         ) as sess:
 
             def predict(**features: NDArray[Any]) -> NDArray[Any]:
-                return sess.run("out/Reshape:0", {k + ":0": v for k, v in features.items()})
+                return sess.run(PrositHCD.output, {k + ":0": v for k, v in features.items()})
 
             yield predict
 

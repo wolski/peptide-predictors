@@ -8,6 +8,8 @@ import hashlib
 import json
 import shutil
 import sys
+from contextlib import contextmanager
+from functools import partial
 from pathlib import Path
 from time import perf_counter, sleep
 from typing import TYPE_CHECKING, Any, cast
@@ -17,20 +19,21 @@ import polars as pl
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from . import _adapter, artifacts, core  # pyright: ignore[reportPrivateUsage]
+from . import _adapter, artifacts, batching, core, encoding  # pyright: ignore[reportPrivateUsage]
 from .artifacts import checksum
 from .compact import LABEL, candidates
 from .energy import fitter
 from .parallelism import apply_torch_threads, thread_scope
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator
+    from collections.abc import Callable, Generator, Iterator
 
     from numpy.typing import NDArray
 
 GROUP = 10_000
 BUFFER = 256 * 1024**2
 FIT_ROWS = 250_000
+ENCODINGS = "encodings"
 
 
 def ordered(frame: pl.DataFrame, adapter: Any, policy: str) -> pl.DataFrame:
@@ -51,15 +54,13 @@ def batches(
     path: Path,
     policy: str,
     threads: int,
+    processes: int = 1,
 ) -> Iterator[pa.Table]:
-    """Keep one runtime open and materialize Python rows only for the current batch."""
+    """Predict in the global order and divide the threads evenly over the processes."""
     inputs = ordered(frame, adapter, policy).select("id", "peptidoform", *adapter.fields)
-    with thread_scope(threads), adapter.open(path) as infer:
-        apply_torch_threads(threads)
-        for chunk in inputs.iter_slices(size):
-            batch = chunk.to_arrow()
-            rows, peptides = core.validate(batch, adapter, size)
-            yield adapter.predict(infer, peptides, rows, batch["id"])
+    if processes == 1:
+        return batching.serial(inputs, adapter, size, path, threads)
+    return batching.parallel(inputs, adapter, size, path, threads // processes, processes)
 
 
 def _layout(batch: pa.Table, model: Any, excluded: dict[str, int]) -> tuple[pa.Table, pa.Table]:
@@ -198,15 +199,26 @@ def check_layout(root: Path) -> dict[str, Any]:
     return layout
 
 
+def _ready(root: Path, index: int) -> bool:
+    return (root / f"block-{index:06d}" / "ready.json").exists()
+
+
+def _inputs(root: Path, index: int) -> tuple[pa.Table, dict[str, Any]]:
+    folder = root / f"block-{index:06d}"
+    block = json.loads((folder / "ready.json").read_text())
+    if block["index"] != index or checksum(folder / "inputs.parquet") != block["inputs"]:
+        msg = "corrupt CE input block"
+        raise ValueError(msg)
+    return pq.ParquetFile(folder / "inputs.parquet").read(use_threads=False), block
+
+
 def _blocks(root: Path) -> Iterator[tuple[pa.Table, list[int]]]:
     keys: list[str] = []
     while True:
-        folder = root / f"block-{len(keys):06d}"
-        ready = folder / "ready.json"
         final = root / "layout.json"
         # Snapshot finality first so a concurrent publish cannot hide the last block.
         finished = final.exists()
-        if not ready.exists():
+        if not _ready(root, len(keys)):
             if not finished:
                 sleep(0.05)
                 continue
@@ -215,12 +227,9 @@ def _blocks(root: Path) -> Iterator[tuple[pa.Table, list[int]]]:
                 return
             msg = "missing or inconsistent published input block"
             raise ValueError(msg)
-        block = json.loads(ready.read_text())
-        if block["index"] != len(keys) or checksum(folder / "inputs.parquet") != block["inputs"]:
-            msg = "corrupt CE input block"
-            raise ValueError(msg)
+        table, block = _inputs(root, len(keys))
         keys.append(artifacts.key(block))
-        yield pq.ParquetFile(folder / "inputs.parquet").read(use_threads=False), block["counts"]
+        yield table, block["counts"]
 
 
 def _sample(adapter: Any, infer: Any, batch: pa.Table, nce: float) -> NDArray[np.float32]:
@@ -241,12 +250,76 @@ def _sample(adapter: Any, infer: Any, batch: pa.Table, nce: float) -> NDArray[np
     return out
 
 
+class _Predictor:
+    """Evaluate the complete network for every batch."""
+
+    def __init__(self, adapter: Any, infer: Any, size: int) -> None:
+        self.adapter = adapter
+        self.infer = infer
+        self.size = size
+
+    def _batches(self, table: pa.Table) -> list[pa.Table]:
+        return [table.slice(i, self.size) for i in range(0, len(table), self.size)]
+
+    def block(self, _index: int, table: pa.Table, nce: float) -> NDArray[np.float32]:
+        return np.concatenate(
+            [_sample(self.adapter, self.infer, batch, nce) for batch in self._batches(table)]
+        )
+
+
+class _SharedPredictor(_Predictor):
+    """Reuse the encoded peptides of each batch for every energy."""
+
+    def __init__(
+        self, adapter: Any, network: Any, size: int, root: Path, shared: encoding.SharedEncodings
+    ) -> None:
+        super().__init__(adapter, network, size)
+        self.root = root
+        self.shared = shared
+
+    def _encode(self, index: int) -> NDArray[Any]:
+        table, _ = _inputs(self.root, index)
+        parts: list[NDArray[Any]] = []
+        # Encode the same batches as the complete network, so rounding stays the same.
+        for batch in self._batches(table):
+            rows = batch.drop(["slots"]).to_pylist()
+            peptides = [core.Peptide.parse(r["peptidoform"]) for r in rows]
+            parts.append(self.infer.encode(self.adapter.features(peptides, rows)))
+        return np.concatenate(parts)
+
+    def block(self, index: int, table: pa.Table, nce: float) -> NDArray[np.float32]:
+        encoded = self.shared.get(index, self._encode, partial(_ready, self.root))
+        parts: list[NDArray[np.float32]] = []
+        for i, batch in enumerate(self._batches(table)):
+            start = i * self.size
+            decode = partial(self.infer.decode, encoded[start : start + self.size])
+            parts.append(_sample(self.adapter, decode, batch, nce))
+        self.shared.release(index)
+        return np.concatenate(parts)
+
+
+@contextmanager
+def _predictor(
+    root: Path, path: Path, meta: dict[str, Any], index: int, *, share: bool
+) -> Generator[_Predictor]:
+    adapter = _adapter("ms2", meta["models"]["ms2"])
+    size = meta["batch_sizes"]["ms2"]
+    if share:
+        with encoding.split(adapter, path) as network:
+            if network is not None:
+                count = len(meta["ce_threads"])
+                shared = encoding.SharedEncodings(root / ENCODINGS, index, count)
+                yield _SharedPredictor(adapter, network, size, root, shared)
+                return
+    with adapter.open(path) as infer:
+        yield _Predictor(adapter, infer, size)
+
+
 def _write_blocks(
     root: Path,
     out: Path,
     meta: dict[str, Any],
-    adapter: Any,
-    infer: Any,
+    predictor: _Predictor,
     nce: float,
     *,
     report_dir: Path | None = None,
@@ -266,11 +339,7 @@ def _write_blocks(
             count, expected = meta["ce_blocks"][idx] if "ce_blocks" in meta else counts
             if not idx:
                 progress.total = json.loads((root / "block-000000/ready.json").read_text())["total"]
-            parts = [
-                _sample(adapter, infer, table.slice(offset, meta["batch_sizes"]["ms2"]), nce)
-                for offset in range(0, len(table), meta["batch_sizes"]["ms2"])
-            ]
-            intensity = np.concatenate(parts)
+            intensity = predictor.block(idx, table, nce)
             if len(table) != count or len(intensity) != expected:
                 msg = f"energy block {idx} differs from the shared layout"
                 raise ValueError(msg)
@@ -304,18 +373,17 @@ def worker(
     artifacts.Progress(dest if replacement else root, f"ce-{index:02d}", threads, 0).report(
         0, "loading model"
     )
-    adapter = _adapter("ms2", meta["models"]["ms2"])
+    # A replacement reads a finished layout, which may be mounted read-only.
     with (
         thread_scope(threads),
-        adapter.open(path) as infer,
+        _predictor(root, path, meta, index, share=replacement is None) as predictor,
     ):
         apply_torch_threads(threads)
         rows = _write_blocks(
             root,
             dest / "values.tmp",
             meta,
-            adapter,
-            infer,
+            predictor,
             nce,
             report_dir=dest if replacement else root,
         )

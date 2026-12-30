@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 from contextlib import contextmanager
+from importlib import import_module
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -86,6 +87,7 @@ class PrositPTM(TensorFlowCPU):
         spec = MODELS[name]
         self.is_rt = "rt" in spec["tasks"]
         self.lac = spec["encoder"] == "lactylation"
+        self.encoder_output = spec.get("encoder_output")
         self.tokenized = spec["encoder"] != "atom-counts"
         self.fields = () if self.is_rt else ("charge", "nce", "fragmentation")
         if self.lac and not self.is_rt:
@@ -166,6 +168,24 @@ class PrositPTM(TensorFlowCPU):
                 return out.numpy()
 
             yield infer
+
+    @staticmethod
+    def frozen(path: Path) -> tuple[Any, dict[str, str], str]:
+        """Return the graph with its weights as constants, and its input and output names."""
+        import tensorflow as tf
+
+        convert: Any = import_module("tensorflow.python.framework.convert_to_constants")
+
+        # The signature holds only weak references to the variables of the loaded model.
+        model = tf.saved_model.load(str(path))
+        function = convert.convert_variables_to_constants_v2(model.signatures["serving_default"])
+        graph = function.graph.as_graph_def()
+        nodes = {n.name: n for n in graph.node}
+        output = function.outputs[0].name.split(":")[0]
+        # The final Identity waits for every input through control edges. Read what it copies.
+        while nodes[output].op == "Identity":
+            output = nodes[output].input[0].split(":")[0]
+        return graph, {t.name.split(":")[0]: t.name for t in function.inputs}, output + ":0"
 
     def features(
         self, peptides: list[Peptide], rows: list[dict[str, Any]]

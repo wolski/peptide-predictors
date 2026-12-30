@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -193,7 +194,6 @@ def test_native_mass_and_terminal_gain() -> None:
 def test_ptm_network_interfaces(
     modules: Callable[..., MagicMock], model_name: str, tmp_path: Path
 ) -> None:
-    from types import SimpleNamespace
 
     tf = modules("tensorflow")
     model = PrositPTM(model_name)
@@ -213,3 +213,20 @@ def test_ptm_network_interfaces(
         with pytest.raises(ValueError, match="incorrect PTM inputs"):
             infer(bad=np.arange(2))
         assert infer(seq=np.arange(2)).item() == 1
+
+
+def test_frozen_graph_reads_the_value_before_identity(
+    modules: Callable[..., MagicMock], tmp_path: Path
+) -> None:
+    modules("tensorflow")
+    convert = modules("tensorflow.python.framework.convert_to_constants")
+    function = convert.convert_variables_to_constants_v2.return_value
+    function.inputs = [SimpleNamespace(name="mod_gain:0")]
+    function.outputs = [SimpleNamespace(name="Identity:0")]
+    function.graph.as_graph_def.return_value.node = [
+        SimpleNamespace(name="Identity", op="Identity", input=["out:0", "^NoOp"]),
+        SimpleNamespace(name="out", op="Reshape", input=[]),
+    ]
+    _, inputs, output = PrositPTM.frozen(tmp_path)
+    assert inputs == {"mod_gain": "mod_gain:0"}
+    assert output == "out:0"

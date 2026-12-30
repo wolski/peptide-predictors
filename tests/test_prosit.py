@@ -48,3 +48,14 @@ def test_serving_signatures(modules: Callable[..., MagicMock], tmp_path: Path) -
     fn.return_value["out"].numpy.return_value = np.array([2])
     with PrositTOF.network(artifact) as infer:
         assert infer(seq=np.ones(1)).item() == 2
+
+
+def test_frozen_graph_names(modules: Callable[..., MagicMock], tmp_path: Path) -> None:
+    tf = modules("tensorflow")
+    artifact = tmp_path / "graph"
+    artifact.write_bytes(b"graph")
+    graph, inputs, output = PrositHCD.frozen(artifact)
+    assert graph is tf.compat.v1.GraphDef.return_value
+    graph.ParseFromString.assert_called_once_with(b"graph")
+    assert inputs["collision_energy_in"] == "collision_energy_in:0"
+    assert output == "out/Reshape:0"

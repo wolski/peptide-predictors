@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Compute the energy-independent part of Prosit 2020 HCD and Prosit 2025 40PTM once for all four energies of a library. Predictions stay bit-identical.
+- Predict Altimeter libraries in several four-thread processes on Linux ARM64 and use batches of 1,000.
 - **Breaking:** `library` requires `--format`. It previously wrote DIA-NN output by default.
 - **Breaking:** Fix carbamidomethylation on C by default in FASTA libraries without a profile. Refuse a digest that a selected model cannot predict before opening any model. Use `--empty-fixed-mod` for unmodified cysteine.
 - **Breaking:** Use Altimeter as the default MS2 model for `predict` and `config init`, as `library` already did. Presets name AlphaPeptDeep explicitly, stop at 30 residues and use NCE 35 for timsTOF.

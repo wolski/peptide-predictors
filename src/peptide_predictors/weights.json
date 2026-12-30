@@ -19,7 +19,8 @@
     "validation": "reference"
   },
   "altimeter": {
-    "library_batch_size": {"ms2": 500, "splines": 500},
+    "library_batch_size": {"ms2": 1000, "splines": 500},
+    "threads_per_process": {"linux-arm64": 4},
     "recommended_threads": {
       "ms2": {"darwin-arm64": 6, "linux-arm64": 64, "linux-x86_64": 32},
       "splines": {"darwin-arm64": 5, "linux-arm64": 64, "linux-x86_64": 32}
@@ -208,6 +209,7 @@
     "note": "Experimental. The shared 2024 iRT archive misses the published 1e-6 tolerance on arm64."
   },
   "prosit-2025-40ptm": {
+    "encoder_output": "encoder_att/Sum_1",
     "library_batch_size": {"ms2": 1024},
     "recommended_threads": {
       "ms2": {"darwin-arm64": 7, "linux-arm64": 32, "linux-x86_64": 32}
