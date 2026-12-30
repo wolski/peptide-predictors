@@ -141,6 +141,7 @@ def _single(
         pool.paths["ms2"],
         meta["settings"]["runtime"]["sort_by_length"],
         progress.threads,
+        meta["schedule"]["ms2_processes"],
     ):
         frame = cast("pl.DataFrame", pl.from_arrow(result))
         if (
@@ -161,6 +162,8 @@ def _single(
 
 
 def _resume_layout(root: Path, meta: dict[str, Any]) -> list[int]:
+    # Encodings of an interrupted attempt carry no checksum, so they are computed again.
+    shutil.rmtree(root / ce.ENCODINGS, ignore_errors=True)
     if not (root / "layout.json").exists():
         for path in root.glob("block-*"):
             shutil.rmtree(path)
@@ -184,6 +187,7 @@ def _fit_inputs(pool: checkpoint.Workers, unique: pl.DataFrame, model: EnergyPre
         )
         ce.check_layout(root)
     pool.wait(energies=True)
+    shutil.rmtree(root / ce.ENCODINGS, ignore_errors=True)
     invalid = [i for i in range(len(meta["ce_threads"])) if not ce.valid(root, i, meta)]
     if invalid:
         pool.wait()
@@ -276,7 +280,10 @@ def _execute(
                 pool.queue(f"ce-{i:02d}", width)
         pool.dispatch(pool.schedule["layout"])
     else:
-        pool.dispatch(max(meta["threads"]["ms2"], pool.schedule["layout"]), models=1)
+        pool.dispatch(
+            max(meta["threads"]["ms2"], pool.schedule["layout"]),
+            models=pool.schedule["ms2_processes"],
+        )
     ions = _pairs(pool, cfg, targets)
     source = Spectra(dataset, ions, (), meta)
     meta["timings"]["preparation_seconds"] = perf_counter() - start

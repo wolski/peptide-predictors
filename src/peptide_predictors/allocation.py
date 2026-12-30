@@ -85,6 +85,10 @@ def resources(cfg: PredictionConfig, rows: int = 0) -> dict[str, Any]:
     # Target table, expanded pairs, sort/join scratch and one bounded layout buffer.
     reserve = GIB + rows * (512 + 384 * len(cfg.library.prepare_for))
     slots = max(1, (memory - reserve) // WORKER_BYTES)
+    others = len(models) - 1
+    measured = MODELS[models["ms2"]].get("threads_per_process", {})
+    width = measured.get(parallelism.profile(), counts["ms2"])
+    processes = 1 if fitted else max(1, min(counts["ms2"] // width, slots - others))
     return {
         "threads": counts,
         "batch_sizes": sizes,
@@ -95,6 +99,7 @@ def resources(cfg: PredictionConfig, rows: int = 0) -> dict[str, Any]:
             "memory_bytes": memory,
             "reserve_bytes": reserve,
             "worker_bytes": WORKER_BYTES,
-            "slots": min(slots, budget, len(models) - 1 + (POINTS if fitted else 1)),
+            "slots": min(slots, budget, others + (POINTS if fitted else processes)),
+            "ms2_processes": processes,
         },
     }

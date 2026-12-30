@@ -22,6 +22,14 @@ Inspect `schedule` for the effective budget, estimated memory reservation and ma
 
 For a [four-point FASTA fit](sampling.md#four-process-fasta-builds), `threads.ms2` in the plan is the total MS2 prediction budget. The scheduler divides it among the four energies, assigning any remainder in grid order. For 16 threads, `ce_threads` is `[4,4,4,4]`. For 11 it is `[3,3,3,2]`. Below four, the scheduler runs successive groups of single-threaded workers. With two available threads it starts two energies at a time. Each active worker loads one copy of the model. Allow memory for all active copies.
 
+## Peptide encodings shared by the energies
+
+In Prosit 2020 HCD and Prosit 2025 40PTM, most of the network depends only on the peptide. The four energy workers compute this part once per block and share it through temporary files in the workspace. The predictions are bit-identical to the complete network at the same thread count. On 39 (Linux ARM64) this raised throughput by 77% and 84% in 15-minute runs with the same cores. The files need about 2 KB per spectrum until all four energies have used them. Replacing a single energy evaluates the complete network.
+
+## Altimeter in several processes
+
+On Linux ARM64, a library build divides the Altimeter threads over processes with four threads each, as far as memory allows. `schedule.ms2_processes` in the plan shows the count. Six processes with four threads were 29% faster than one process with 22 threads in 15-minute runs, with identical coefficients. Each process uses about 2.3 GiB at the default batch size. Other platforms keep one process because this was not measured there.
+
 ## Library batch sizes
 
 The `library` command resolves omitted or null `runtime.batch_size` by task. The plan and manifest show the resulting `batch_sizes`. A positive integer overrides every outer batch size, including an explicit 128 from an older configuration. The last batch can be shorter. A model can split a batch internally. Standalone prediction defaults to 128.
@@ -36,7 +44,8 @@ The `library` command resolves omitted or null `runtime.batch_size` by task. The
 | Prosit HCD, timsTOF, 2024 and 2025 MS2 models | MS2 | 1,024 |
 | Prosit 2026 MetaMorpheus | MS2 | 64 |
 | UniSpec | MS2 | 256 |
-| Altimeter | MS2 with scalar or native spline output | 500 |
+| Altimeter | MS2 with scalar or native spline output | 1,000 |
+| Altimeter | Separate spline API | 500 |
 | MS²PIP HCD2021 | MS2 | 4,096 |
 
 These are starting sizes for local inference. DeepLC keeps its internal CPU batches of 64. IM2Deep loads one checkpoint for the task and reuses it across batches. UniSpec normalizes over the full ion dictionary before gathering the supported fragments. Different batch shapes or CPU thread counts can change floating-point rounding. Set both explicitly when reproducing a run.

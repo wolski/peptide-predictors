@@ -27,9 +27,9 @@ class TensorFlowCPU:
 
         network: Callable[[Path], AbstractContextManager[Callable[..., Any]]]
 
-    @contextmanager
-    def open(self, path: Path) -> Generator[Callable[..., Any]]:
-        """Load the verified checkpoint for the lifetime of the prediction batches."""
+    @staticmethod
+    def own_threads() -> bool:
+        """Set the requested pool sizes and report whether this process can honor them."""
         count = int(os.environ.get("TF_NUM_INTRAOP_THREADS", "1"))
         loaded = "tensorflow" in sys.modules
         import tensorflow as tf
@@ -41,7 +41,12 @@ class TensorFlowCPU:
         current = pools.get_intra_op_parallelism_threads(), pools.get_inter_op_parallelism_threads()
         # TensorFlow fixes these pools at initialization. Changing the environment
         # alone after an RT prediction would silently reuse its count for MS2.
-        if current == (count, 1):
+        return current == (count, 1)
+
+    @contextmanager
+    def open(self, path: Path) -> Generator[Callable[..., Any]]:
+        """Load the verified checkpoint for the lifetime of the prediction batches."""
+        if self.own_threads():
             with self.network(path) as infer:
                 yield infer
         else:

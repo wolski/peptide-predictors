@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+from contextlib import contextmanager, nullcontext
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 from unittest.mock import Mock
@@ -16,10 +17,11 @@ import pytest
 
 from peptide_predictors import ce, core
 from peptide_predictors.energy import fitter
+from peptide_predictors.prosit import PrositHCD
 from peptide_predictors.torch_models import UniSpec
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Generator
     from pathlib import Path
     from unittest.mock import MagicMock
 
@@ -115,8 +117,7 @@ def test_merge(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, workers: list[in
             tmp_path,
             tmp_path / "bad",
             broken,
-            Mock(intensities=Mock(return_value=np.ones((2, 3)))),
-            None,
+            ce._Predictor(Mock(intensities=Mock(return_value=np.ones((2, 3)))), None, 2),
             20,
         )
     with monkeypatch.context() as patch:
@@ -135,6 +136,62 @@ def test_merge(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, workers: list[in
     pq.write_table(wrong, f)
     with pytest.raises(ValueError, match="incomplete"):
         list(ce.merge(tmp_path, meta))
+
+
+def test_shared_encoding_matches_complete_network(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every energy file must be the same, with one encoding per batch instead of four."""
+    monkeypatch.setattr(ce, "GROUP", 4)
+    grid = [20, 28, 34, 41]
+    meta: dict[str, Any] = {
+        "batch_sizes": {"ms2": 2},
+        "ce_threads": [1] * 4,
+        "excluded": {},
+        "collision_energy": {"grid": grid},
+        "models": {"ms2": "fake"},
+    }
+    frame = pl.DataFrame(
+        {
+            "id": range(5),
+            "peptidoform": ["PEPTIDEK", "AAK", "GGGK", "LLLLK", "VVK"],
+            "charge": [2, 3, 4, 3, 2],
+            "nce": [30.0] * 5,
+        }
+    )
+    ce.prepare(tmp_path, frame, _model(["y1", "b1"]), meta)
+    (tmp_path / "manifest.json").write_text(json.dumps({"meta": meta}))
+
+    def encode(features: dict[str, Any]) -> Any:
+        return features["peptides_in"].sum(axis=1, keepdims=True).astype(np.float32)
+
+    def decode(encoded: Any, **features: Any) -> Any:
+        return (encoded + np.arange(1, 175)) * features["collision_energy_in"]
+
+    network = Mock(encode=Mock(side_effect=encode), decode=decode)
+
+    def predict(**features: Any) -> Any:
+        return decode(encode(features), **features)
+
+    @contextmanager
+    def complete(_path: Path) -> Generator[Any]:
+        yield predict
+
+    adapter = PrositHCD()
+    monkeypatch.setattr(adapter, "open", complete)
+    monkeypatch.setattr(ce, "_adapter", Mock(return_value=adapter))
+    digests: dict[bool, list[bytes]] = {}
+    for shared in (False, True):
+        opened = nullcontext(network if shared else None)
+        monkeypatch.setattr(ce.encoding, "split", Mock(return_value=opened))
+        for i in range(4):
+            (tmp_path / f"ce-{i:02d}").mkdir(exist_ok=True)
+            ce.worker(tmp_path, tmp_path, i)
+        files = [tmp_path / f"ce-{i:02d}" / "intensities.parquet" for i in range(4)]
+        digests[shared] = [pl.read_parquet(f)["intensity"].to_numpy().tobytes() for f in files]
+    assert digests[True] == digests[False]
+    assert network.encode.call_count == 3
+    assert not list((tmp_path / ce.ENCODINGS).glob("*.npy"))
 
 
 def test_worker_requires_manifest(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
